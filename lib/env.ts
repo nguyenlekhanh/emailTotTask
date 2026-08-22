@@ -79,6 +79,14 @@ const envSchema = z
           "INBOUND_EMAIL_DOMAIN must be set to the real inbound domain in production.",
       });
     }
+    if (!env.INBOUND_EMAIL_WEBHOOK_SECRET) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["INBOUND_EMAIL_WEBHOOK_SECRET"],
+        message:
+          "INBOUND_EMAIL_WEBHOOK_SECRET must be set (32+ chars) in production — the inbound webhook rejects all traffic without it.",
+      });
+    }
   });
 
 export type Env = z.output<typeof envSchema>;

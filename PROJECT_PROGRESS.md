@@ -1,5 +1,73 @@
 # MailTask AI — Progress Log
 
+## Phase 4 Implementation Entry (2026-08-22)
+
+- **Current phase:** Phase 4 — Inbound Email Infrastructure
+- **Phase status:** COMPLETED
+- **Project state:** Provider-facing inbound email webhook is live: HMAC-signed delivery → recipient validation → idempotent storage as `RECEIVED` with transient raw body for Phase 5. **Phase 5 has NOT started** — no parsing, quote/signature removal, sanitization, or AI extraction exists.
+
+### Completed features
+
+- `POST /api/webhooks/inbound-email` — provider-agnostic canonical JSON contract signed with `HMAC-SHA256(secret, "${timestamp}.${rawBody}")` via `x-webhook-timestamp`/`x-webhook-signature` headers; constant-time compare (`crypto.timingSafeEqual`); ±5-minute replay window; unsigned/stale/tampered → 401 `INVALID_SIGNATURE`; missing secret → 503 `WEBHOOK_NOT_CONFIGURED`; 1MB guard → 413.
+- Recipient validation → user lookup via the `(localPart, domain)` unique constraint (normalized trim/lowercase); unknown or inactive inbox → 404 `UNKNOWN_RECIPIENT` (no user enumeration; addresses are 100-bit random).
+- Idempotent intake: the `(inboxAddressId, messageId)` DB constraint is authoritative; duplicates → `200 {status:"duplicate"}` without reprocessing or overwriting; same messageId to another inbox accepted (per-inbox dedup).
+- Transient raw storage: `Email.rawTextBody` (text preferred, html fallback) truncated at intake to 256,000 chars for Phase 5 to parse and clear; provisional 2,000-char `excerpt`; attachments never accepted. `receivedAt` honored from payload when provided.
+- `INBOUND_EMAIL_WEBHOOK_SECRET` required in production (boot fail-fast); optional in dev (endpoint self-reports 503).
+- Logs restricted to ids and byte sizes — never bodies, subjects, or addresses.
+
+### Incomplete features / deferrals
+
+- Parsing/normalization/sanitization → Phase 5 (will consume and clear `rawTextBody`). Rate limiting on the webhook → Phase 10. Email processing queue/cron cadence → Phase 5+. Concrete provider bridge (DNS + adapter, e.g. Mailgun routes → canonical JSON) → Phase 12 deployment.
+
+### Files created
+
+- `app/api/webhooks/inbound-email/route.ts`
+- `lib/email/verify.ts`, `lib/email/service.ts`, `lib/validation/email.ts`
+- `tests/inbound-email.test.ts`
+- `prisma/migrations/20260822155448_phase4_inbound_email/migration.sql`
+
+### Files modified
+
+- `prisma/schema.prisma` (Email.rawTextBody), `lib/env.ts` (production webhook-secret enforcement), `vitest.config.ts` (test webhook secret), `tests/env.test.ts` (new production cases), `.env.example`, `PROJECT_PLAN.md`, `PROJECT_PROGRESS.md`, `PROJECT_RESULT.md`, `README.md`
+
+### Database changes
+
+- `Email.rawTextBody String?` — transient raw body column (additive migration `20260822155448_phase4_inbound_email`, no data loss). No new constraints or indexes (dedup authority remains `(inboxAddressId, messageId)`).
+
+### API changes
+
+- New: `POST /api/webhooks/inbound-email` — 200 `{status:"received"|"duplicate"}` · 400 `INVALID_JSON`/`VALIDATION_ERROR` · 401 `INVALID_SIGNATURE` · 404 `UNKNOWN_RECIPIENT` · 413 `PAYLOAD_TOO_LARGE` · 503 `WEBHOOK_NOT_CONFIGURED`.
+
+### Tests performed and results
+
+| Check | Command | Result |
+|---|---|---|
+| Full test suite | `npm test` | **PASS — 7 files, 93/93 tests** (22 new: 9 signature unit + 13 webhook integration; 71 regression incl. auth/tasks/inbox) |
+| Lint | `npm run lint` | **PASS — 0 errors, 0 warnings** |
+| Type checking | `npm run typecheck` | **PASS** (includes `next typegen`) |
+| Production build | `npm run build` | **PASS** — `/api/webhooks/inbound-email` registered |
+| Migration | `prisma migrate dev` | **PASS** — additive `phase4_inbound_email` applied |
+| Runtime smoke (dev server + signed curl) | see below | **PASS** — all paths verified live |
+
+Runtime smoke (exact): unconfigured server → 503 `WEBHOOK_NOT_CONFIGURED`; signed valid delivery → 200 `{status:"received"}` (row stored `RECEIVED`, raw body intact, sender normalized); exact redelivery → 200 `{status:"duplicate"}` with exactly 1 stored row; tampered body → 401; unsigned → 401; unknown recipient → 404.
+
+### Security verification
+
+- **Signature**: HMAC-SHA256 over raw body + timestamp, timing-safe compare, length-mismatch safe; rejects missing headers, wrong secret, tampered body, stale (>300s) and future timestamps, malformed hex; boundary at exactly ±300s accepted. Signature gate runs BEFORE recipient lookup (no recipient oracle for unsigned traffic) — tested.
+- **Idempotency**: DB-constraint-authoritative; duplicates acknowledged 200 without side effects; original content never overwritten by a replay — tested.
+- **Enumeration**: unknown recipient and inactive address both uniform 404; inbox local parts carry ~100 bits of entropy.
+- **Payload safety**: zod-validated (messageId/from/to/subject/body bounds, strict ISO receivedAt); 1MB request guard; intake truncation to 256k chars; attachments not part of the contract.
+- **Privacy**: raw body stored transiently by design (Phase 5 clears it); logs contain ids/byte sizes only; error messages generic.
+- **Configuration**: production boot refuses a missing `INBOUND_EMAIL_WEBHOOK_SECRET`; dev self-reports 503 instead of accepting unsigned traffic.
+
+### Known issues
+
+- The concrete inbound provider (and its DNS/bridge) is still a Phase 12 deployment task; the implemented contract is provider-agnostic with Mailgun-style HMAC mapping documented. Carried over: Prisma CLI dev-chain audit advisories (dev-only), Node engine warnings, SQLite enum note, Secure-cookie-over-http note.
+
+### Next phase
+
+- **Phase 5 — Email Parsing and Normalization** (status NOT_STARTED). Do not begin without explicit instruction.
+
 ## Phase 3 Implementation Entry (2026-08-22)
 
 - **Current phase:** Phase 3 — Database and Core Task System
@@ -91,7 +159,7 @@
 | 1 | Project Foundation | COMPLETED |
 | 2 | Authentication | COMPLETED |
 | 3 | Database and Core Task System | COMPLETED |
-| 4 | Inbound Email Infrastructure | NOT_STARTED |
+| 4 | Inbound Email Infrastructure | COMPLETED |
 | 5 | Email Parsing and Normalization | NOT_STARTED |
 | 6 | AI Task Extraction | NOT_STARTED |
 | 7 | Task Review and Approval | NOT_STARTED |

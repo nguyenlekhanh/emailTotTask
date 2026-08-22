@@ -26,7 +26,7 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - **Testing:** Vitest · **Formatting:** Prettier · **Linting:** ESLint 9
 - **Deployment:** Vercel + managed PostgreSQL (Phase 12)
 
-## What Works Today (Phases 1–3)
+## What Works Today (Phases 1–4)
 
 **Authentication (Phase 2):** register/login/logout with email + password (8+ chars); sessions are opaque DB-backed tokens in httpOnly `SameSite=Lax` cookies (`Secure` + `__Secure-` prefix in production); `/dashboard` is protected; generic login errors (no account enumeration).
 
@@ -36,6 +36,13 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - Full **task CRUD** with statuses `TODO / IN_PROGRESS / COMPLETED / CANCELLED`, priorities `LOW / MEDIUM / HIGH`, optional due dates (strict ISO 8601), and optional link to a source email.
 - Dashboard: create tasks, list them (newest first), edit inline, change status, delete.
 - Every query is scoped to the authenticated user — cross-user access is tested and returns a uniform 404.
+
+**Inbound email webhook (Phase 4):**
+
+- `POST /api/webhooks/inbound-email` receives forwarded emails from an email provider, authenticated by an HMAC-SHA256 signature over `timestamp + raw body` (`x-webhook-timestamp` / `x-webhook-signature` headers, constant-time compare, ±5 min replay window).
+- The recipient address is validated against active inbox addresses (unknown → 404); delivery is idempotent — duplicate deliveries return `200 {status:"duplicate"}` and never reprocess (database-enforced per `(inbox, messageId)`).
+- Emails are stored as `RECEIVED` with metadata, a provisional excerpt, and a **transient, truncated raw body** that Phase 5 will parse and clear — raw email is never permanent storage, and attachments are never accepted.
+- Payload contract (JSON): `{ messageId, from, to, subject?, text?, html?, receivedAt? }` — provider-agnostic; Mailgun-style native HMAC signing maps 1:1 via an adapter.
 
 ## Task API
 
@@ -61,14 +68,14 @@ Single Next.js application (no microservices) with:
 
 ## Development Status
 
-**Phases 1–3 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 4–12 have not started.
+**Phases 1–4 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 5–12 have not started.
 
 | Phase | Name | Status |
 |---|---|---|
 | 1 | Project Foundation | **COMPLETED** |
 | 2 | Authentication | **COMPLETED** |
 | 3 | Database and Core Task System | **COMPLETED** |
-| 4 | Inbound Email Infrastructure | NOT_STARTED |
+| 4 | Inbound Email Infrastructure | **COMPLETED** |
 | 5 | Email Parsing and Normalization | NOT_STARTED |
 | 6 | AI Task Extraction | NOT_STARTED |
 | 7 | Task Review and Approval | NOT_STARTED |
@@ -95,6 +102,7 @@ No environment variables are required for development. See `.env.example`:
 | `DATABASE_URL` | `file:./dev.db` (SQLite) | Must be PostgreSQL in production |
 | `AUTH_SECRET` | development-only value | 32+ random chars; required in production |
 | `INBOUND_EMAIL_DOMAIN` | `in.localhost` | Domain of user inbox addresses; real domain required in production |
+| `INBOUND_EMAIL_WEBHOOK_SECRET` | unset (webhook returns 503) | 32+ chars; signs the inbound webhook; required in production |
 
 Database commands: `npm run db:push` (sync schema), `npx prisma migrate deploy` (apply migrations — use this in production).
 
@@ -104,7 +112,7 @@ Useful scripts:
 |---|---|
 | `npm run dev` | Development server |
 | `npm run build` / `npm start` | Production build / serve |
-| `npm test` | Run the vitest suite (71 tests) |
+| `npm test` | Run the vitest suite (93 tests) |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Route typegen + TypeScript check |
 | `npm run db:push` | Apply the Prisma schema to the database |
@@ -112,7 +120,7 @@ Useful scripts:
 
 ### Testing
 
-`npm test` covers: environment validation, auth input schemas, HTTP-level auth integration (registration, login, sessions, logout, no-enumeration), inbox address generation/uniqueness/collision-retry/signup-hook, task database relationships + cascade behavior + dedup constraint, task service and API CRUD, cross-user access (IDOR) rejection at both layers, input validation, and deterministic bounded pagination. Manual task flow: register → dashboard (shows your inbox address) → create/edit/complete/delete tasks.
+`npm test` covers: environment validation, auth input schemas, HTTP-level auth integration (registration, login, sessions, logout, no-enumeration), inbox address generation/uniqueness/collision-retry/signup-hook, task database relationships + cascade behavior + dedup constraint, task service and API CRUD, cross-user access (IDOR) rejection at both layers, input validation, deterministic bounded pagination, and the inbound webhook (signature verification incl. replay/tamper rejection, idempotent duplicates, recipient validation, payload/size guards). Manual task flow: register → dashboard (shows your inbox address) → create/edit/complete/delete tasks.
 
 ## How the Project Is Being Developed
 

@@ -1,6 +1,6 @@
 # MailTask AI — Implementation Plan
 
-> Status: IN PROGRESS — Phase 1 COMPLETED (2026-08-22), Phase 2 COMPLETED (2026-08-22), Phase 3 COMPLETED (2026-08-22). Phases 4–12 NOT_STARTED.
+> Status: IN PROGRESS — Phases 1–4 COMPLETED (2026-08-22). Phases 5–12 NOT_STARTED.
 
 ## Overview
 
@@ -107,7 +107,7 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
   - Tests: 31 new (inbox generation/uniqueness/collision/hook, DB relationships + dedup constraint + all three cascade behaviors, service CRUD + IDOR, API CRUD + IDOR + validation + malformed IDs, schema validation, deterministic pagination + bounded page size) — 71 total, all passing.
 
 ### Phase 4 — Inbound Email Infrastructure
-- **Status:** NOT_STARTED
+- **Status:** COMPLETED (2026-08-22)
 - **Objective:** Receive emails via provider webhook, securely and idempotently.
 - **Features:** Inbound webhook endpoint; webhook signature verification; recipient validation → user lookup; dedup via `Message-ID` hash unique constraint; store Email record with status `RECEIVED`; reject/404 unknown recipients.
 - **Files:** `app/api/webhooks/inbound-email/route.ts`, `lib/email/verify.ts`, `lib/email/service.ts`.
@@ -117,6 +117,13 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
 - **Tests:** signature verification tests; duplicate delivery returns 200 without reprocessing; unknown recipient test.
 - **Security:** HMAC signature verification, constant-time compare, reject unsigned requests, body size limit, no sensitive content in logs.
 - **Completion criteria:** simulated provider webhook creates exactly one Email record per unique message, rejects invalid signatures.
+- **As implemented:**
+  - Webhook contract is a **provider-agnostic canonical JSON payload** signed with `HMAC-SHA256(secret, "${timestamp}.${rawBody}")` delivered in `x-webhook-timestamp` / `x-webhook-signature` headers (constant-time compare via `crypto.timingSafeEqual`, ±5-minute replay window, unsigned/stale/malformed → 401). Mailgun-style native HMAC signing maps 1:1 via a thin adapter; the concrete provider bridge is a Phase 12 deployment task.
+  - Recipient validation: `to` normalized (trim/lowercase) → lookup by the `(localPart, domain)` unique constraint on InboxAddress; unknown or inactive addresses → 404 `UNKNOWN_RECIPIENT` (no user enumeration — addresses are 100-bit random).
+  - Dedup: the Phase 3 `(inboxAddressId, messageId)` unique constraint is the authority (no separate hash needed — message ids are bounded ≤998 chars). Duplicate delivery → `200 {status:"duplicate"}` without reprocessing or overwriting; same messageId to a different inbox is correctly accepted (per-inbox dedup).
+  - Privacy: new `Email.rawTextBody` column stores the text (or html fallback) body **transiently**, truncated at intake to 256,000 chars, solely so Phase 5 can parse it (Phase 5 consumes and clears it). A provisional 2,000-char `excerpt` is stored for display until Phase 5 replaces it. Raw email never becomes permanent storage; attachments never accepted. Migration: `20260822155448_phase4_inbound_email`.
+  - Guards: 503 `WEBHOOK_NOT_CONFIGURED` when the secret is missing (dev); `INBOUND_EMAIL_WEBHOOK_SECRET` now required in production (env fail-fast); 1MB request guard → 413; payload validated by zod (`lib/validation/email.ts`); logs carry ids/byte sizes only — never bodies, subjects, or addresses.
+  - Tests: 22 new — 9 signature-verification unit tests (valid/uppercase/wrong-secret/tampered/missing headers/stale/future/boundary/malformed) + 13 endpoint integration tests (receive+persist, recipient normalization, idempotent duplicates incl. non-overwrite, per-inbox dedup, unknown/inactive recipient 404, signature-before-recipient ordering, invalid JSON/payloads 400, oversized 413, intake truncation, html fallback, excerpt cap). 93 total, all passing.
 
 ### Phase 5 — Email Parsing and Normalization
 - **Status:** NOT_STARTED

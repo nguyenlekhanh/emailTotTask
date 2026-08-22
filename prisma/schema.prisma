@@ -106,6 +106,8 @@ model InboxAddress {
 // Persistence structure for inbound emails. Phase 3 stores only metadata and
 // an optional size-limited sanitized excerpt — raw email bodies and
 // attachments are never stored (privacy decision from the project plan).
+// Phase 4 adds `rawTextBody`: a transient, size-limited copy of the text (or
+// html) body kept ONLY until Phase 5 parsing consumes and clears it.
 model Email {
   id             String        @id @default(cuid())
   userId         String
@@ -117,6 +119,7 @@ model Email {
   toAddress      String?
   subject        String?
   excerpt        String?
+  rawTextBody    String?
   receivedAt     DateTime      @default(now())
   status         String        @default("RECEIVED")
   createdAt      DateTime      @default(now())

@@ -1,12 +1,12 @@
 # MailTask AI — Project Result
 
-> **Phases 1–3 of 12 (Project Foundation, Authentication, Database & Core Task System) are implemented and fully verified. Phases 4–12 have not started; sections describing them remain the approved plan.**
+> **Phases 1–4 of 12 (Foundation, Authentication, Database & Core Task System, Inbound Email Infrastructure) are implemented and fully verified. Phases 5–12 have not started; sections describing them remain the approved plan.**
 
 ## Summary
 
-MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails will arrive via a provider webhook (Phase 4), be parsed and cleaned (Phase 5), run through AI extraction (Phase 6), and become final tasks after user review/edit/approval (Phase 7).
+MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails arrive via a signed provider webhook (Phase 4 ✅), will be parsed and cleaned (Phase 5), run through AI extraction (Phase 6), and become final tasks after user review/edit/approval (Phase 7).
 
-Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), and the database + core task system (Phase 3) — InboxAddress/Email/Task models with migrations, crypto-random inbox addresses, fully user-scoped task CRUD REST API, and a minimal dashboard. 71 tests, lint, typecheck, and production build all pass.
+Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), the database + core task system (Phase 3), and the inbound email webhook (Phase 4) — HMAC-signed, idempotent intake that validates the recipient and stores emails as `RECEIVED` with a transient raw body for Phase 5. 93 tests, lint, typecheck, and production build all pass.
 
 ## Architecture decisions
 
@@ -26,7 +26,7 @@ Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (
 | 1 | Project Foundation | **COMPLETED** | Next.js scaffold, env validation, health check, test setup |
 | 2 | Authentication | **COMPLETED** | Register/login/logout, sessions, route protection |
 | 3 | Database and Core Task System | **COMPLETED** | Inbox addresses, Email foundation, task CRUD + authz |
-| 4 | Inbound Email Infrastructure | NOT_STARTED | Signed webhook, recipient validation, dedup, idempotent intake |
+| 4 | Inbound Email Infrastructure | **COMPLETED** | Signed webhook, recipient validation, dedup, idempotent intake |
 | 5 | Email Parsing and Normalization | NOT_STARTED | MIME parse, HTML sanitize, quote/signature removal, truncation |
 | 6 | AI Task Extraction | NOT_STARTED | Strict-JSON extraction, validation/repair, drafts, audit, injection defense |
 | 7 | Task Review and Approval | NOT_STARTED | Review UI, edit, approve/reject, idempotent state machine |
@@ -113,7 +113,7 @@ IDOR: uniform 404, tested at both layers, no existence leak. Authorization: sess
 ```bash
 npm install && npm run db:push   # SQLite dev DB (or: npx prisma migrate deploy)
 npm run dev                      # register → dashboard shows your inbox address → create/edit/delete tasks
-npm test                         # 71 tests incl. task/inbox suites
+npm test                         # 93 tests incl. task/inbox/webhook suites
 ```
 
 Production requires `DATABASE_URL` (PostgreSQL), `AUTH_SECRET`, `INBOUND_EMAIL_DOMAIN`.
@@ -122,12 +122,78 @@ Production requires `DATABASE_URL` (PostgreSQL), `AUTH_SECRET`, `INBOUND_EMAIL_D
 
 **Phase 4 — Inbound Email Infrastructure**: signed webhook endpoint (`POST /api/webhooks/inbound-email`), recipient lookup by InboxAddress, idempotent intake using the `(inboxAddressId, messageId)` unique constraint. Not started; awaits explicit instruction.
 
+## Phase 4 result — Inbound Email Infrastructure
+
+### Webhook architecture
+
+Provider-facing endpoint `POST /api/webhooks/inbound-email` (no session — the HMAC signature is the authentication). The contract is a **provider-agnostic canonical JSON payload** plus a Mailgun-style HMAC signature, so any provider (or a thin forwarding adapter) can deliver into it:
+
+- Headers: `x-webhook-timestamp` (unix seconds) and `x-webhook-signature` = hex `HMAC-SHA256(INBOUND_EMAIL_WEBHOOK_SECRET, "${timestamp}.${rawBody}")`.
+- Payload: `{ messageId, from, to, subject?, text?, html?, receivedAt? }` (zod-validated in `lib/validation/email.ts`; messageId ≤998 chars, strict ISO `receivedAt`).
+
+Flow: size guard → signature verification (constant-time, ±5 min replay window) → JSON/zod validation → recipient lookup → dedup → store. Processing pipeline: `lib/email/verify.ts` (signature), `lib/email/service.ts` (`receiveInboundEmail`: recipient → inbox → user, idempotent create).
+
+### Recipient validation and dedup
+
+`to` is normalized (trim/lowercase) and looked up via the `(localPart, domain)` unique constraint on `InboxAddress`; unknown or **inactive** addresses → 404 `UNKNOWN_RECIPIENT` (addresses are 100-bit random, so there is nothing to enumerate). Dedup is authoritative in the database: the `(inboxAddressId, messageId)` unique constraint turns a duplicate delivery into `200 {status:"duplicate"}` without reprocessing or overwriting the original; the same messageId delivered to a different inbox is correctly accepted (per-inbox dedup — two users forwarding the same message both get their copy).
+
+### Privacy / raw storage
+
+`Email.rawTextBody` holds the text body (html fallback) **transiently**, truncated at intake to 256,000 chars, exclusively so Phase 5 can parse it — Phase 5's processing consumes and clears it. A provisional 2,000-char `excerpt` is stored for display until Phase 5 replaces it with the cleaned body. Attachments are not part of the contract and are never stored.
+
+### Status codes
+
+| Response | Meaning |
+|---|---|
+| 200 `{status:"received", emailId}` | Stored as `RECEIVED` |
+| 200 `{status:"duplicate"}` | Idempotent redelivery acknowledged |
+| 400 `INVALID_JSON` / `VALIDATION_ERROR` | Malformed body / schema violation |
+| 401 `INVALID_SIGNATURE` | Unsigned, stale (>±5 min), tampered, or wrong-secret request |
+| 404 `UNKNOWN_RECIPIENT` | No active inbox for the recipient address |
+| 413 `PAYLOAD_TOO_LARGE` | Request over 1MB |
+| 503 `WEBHOOK_NOT_CONFIGURED` | Secret not set (dev); production boot refuses to start without it |
+
+### Database migration
+
+`20260822155448_phase4_inbound_email` — additive `ALTER TABLE "Email" ADD COLUMN "rawTextBody" TEXT;`. No resets, no data loss; auth/task functionality untouched.
+
+### Tests
+
+22 new (93 total, all passing):
+- **Signature unit (9):** valid; uppercase hex; wrong secret; tampered body; missing headers; stale (>300s); future; exact ±300s boundary accepted; malformed signature/non-integer timestamp.
+- **Endpoint integration (13):** signed receive + persisted row (status/user/inbox/normalized sender/custom receivedAt); mixed-case recipient normalization; idempotent duplicates (3 deliveries → 1 row, original not overwritten); per-inbox dedup across two recipients; unknown recipient 404 + nothing stored; inactive address 404; signature gate before recipient lookup (wrong secret to unknown recipient → 401, not 404); invalid JSON; invalid payload matrix (missing messageId/from/to, bad email, oversized subject, bad receivedAt); oversized body 413; intake truncation to 256k; html fallback; service-level excerpt cap.
+
+Plus 71 regression tests from Phases 1–3 (93 total).
+
+### Security considerations
+
+Constant-time HMAC over the raw body with timestamp binding (replay window ±5 min); signature verified before any recipient processing (no oracle); DB-authoritative idempotency; uniform 404 for unknown/inactive recipients; zod-bounded payload with 1MB request guard; logs contain only ids and byte sizes — never bodies, subjects, or addresses; `INBOUND_EMAIL_WEBHOOK_SECRET` (32+ chars) required at production boot, dev self-reports 503 when unset.
+
+### Known issues
+
+- Concrete inbound provider + DNS bridge remains a Phase 12 deployment task (contract maps 1:1 to Mailgun's native HMAC scheme via an adapter).
+- Carried over: Prisma CLI dev-chain audit advisories (dev-only), Node engine warnings, SQLite enum note, Secure-cookie-over-http note.
+
+### How to run/test Phase 4
+
+```bash
+INBOUND_EMAIL_WEBHOOK_SECRET="dev-secret-32-chars-minimum-value!!" npm run dev
+# then deliver a signed webhook:
+TS=$(date +%s); BODY='{"messageId":"<m@p>","from":"s@example.com","to":"<your-inbox>@in.localhost","text":"hi"}'
+SIG=$(node -e "const c=require('crypto');console.log(c.createHmac('sha256',process.env.S).update(process.argv[1]+'.'+process.argv[2]).digest('hex'))" "$TS" "$BODY")
+curl -X POST localhost:3000/api/webhooks/inbound-email -H "x-webhook-timestamp: $TS" -H "x-webhook-signature: $SIG" -d "$BODY"
+```
+
+### Next recommended step
+
+**Phase 5 — Email Parsing and Normalization**: process `RECEIVED` emails — sanitize HTML, strip quotes/signatures, produce the clean body in `excerpt`, and clear `rawTextBody`. Not started; awaits explicit instruction.
+
 ## Implemented foundation (Phases 1–2, recap)
 
 - **Phase 1:** responsive shell, landing page, error pages, security headers, `/api/health`, env validation, tooling (vitest/eslint/prettier).
 - **Phase 2:** Better Auth email+password flows (`/api/auth/*`), scrypt hashing, DB-backed httpOnly sessions (Secure + `__Secure-` in production), `/login`, `/register`, protected `/dashboard`, `proxy.ts` pre-check, `instrumentation.ts` fail-fast boot, generic auth errors.
 
-## Planned database structure (Phase 4+ additions)
+## Planned database structure (Phase 5+ additions)
 
 - **AIGeneration** (Phase 6) — N:1 Email; model, prompt version, validated JSON output, token usage, status.
 - **Subscription** (Phase 11) — 1:1 User; Stripe plan and state.
@@ -136,31 +202,32 @@ Production requires `DATABASE_URL` (PostgreSQL), `AUTH_SECRET`, `INBOUND_EMAIL_D
 
 ## Planned API structure (remaining)
 
-- `POST /api/webhooks/inbound-email` — signature-verified, idempotent — Phase 4
 - Task approval endpoints (session-scoped) — Phase 7
 - `POST /api/webhooks/stripe` — Phase 11 · `GET /api/cron/digest` — Phase 9
 
+(`GET /api/health`, `/api/auth/*`, `/api/tasks*`, and `POST /api/webhooks/inbound-email` are implemented — see the phase result sections above.)
+
 ## Security considerations (project-wide)
 
-Implemented (Phases 1–3): env validation with production fail-fast, security headers, auth as above, user-scoped task system with tested IDOR protection, safe error surfaces, bounded queries.
+Implemented (Phases 1–4): env validation with production fail-fast (incl. webhook secret), security headers, auth as above, user-scoped task system with tested IDOR protection, inbound webhook with constant-time HMAC verification + replay window + idempotent DB-authoritative dedup + uniform unknown-recipient 404s, safe error surfaces, bounded queries.
 
-Planned: webhook HMAC verification with constant-time compare and replay window (Phase 4); rate limiting (Phase 10); HTML sanitization at ingest and escaped-text-only rendering (Phase 5); prompt-injection defense (Phase 6); secrets only in platform vault (Phase 12); unknown inbound addresses rejected without user enumeration (Phase 4).
+Planned: rate limiting (Phase 10); HTML sanitization at parse and escaped-text-only rendering (Phase 5); prompt-injection defense (Phase 6); secrets only in platform vault (Phase 12).
 
 ## Privacy considerations
 
-Stored today: user accounts (auth), inbox addresses (random tokens), email metadata + optional sanitized excerpt (structure only — no rows exist until Phase 4), tasks (user-authored or future AI drafts). Raw email bodies and attachments are never stored. Logs contain no email/task content. Account deletion cascades everything the user owns. Future phases: excerpt retention policy + user-triggered deletion (Phase 10), AI provider handling (Phase 6).
+Stored today: user accounts (auth), inbox addresses (random tokens), email metadata + provisional excerpt + transient truncated `rawTextBody` (raw is cleared by Phase 5 processing; attachments never stored), tasks (user-authored or future AI drafts). Logs contain no email/task content — only ids and byte sizes. Account deletion cascades everything the user owns. Future phases: excerpt retention policy + user-triggered deletion (Phase 10), AI provider handling (Phase 6).
 
 ## Testing strategy
 
-Current: 71 vitest tests — env validation (13), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (production + dev servers).
+Current: 93 vitest tests — env validation (14), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), inbound webhook signature + integration (22), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (signed webhook deliveries against a live dev server).
 
-Planned: webhook signature/dedup tests (Phase 4), parser unit tests incl. malicious HTML (Phase 5), AI mock tests (Phase 6), approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-email verification (Phase 12).
+Planned: parser unit tests incl. malicious HTML (Phase 5), AI mock tests (Phase 6), approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-email verification (Phase 12).
 
 ## Known risks
 
-1. Inbound email provider not yet chosen — mitigated by provider-agnostic design (decision in Phase 4).
+1. Concrete inbound provider bridge (DNS + adapter) pending — contract is provider-agnostic with a documented Mailgun-style HMAC mapping (deployment task in Phase 12).
 2. AI extraction quality varies — mitigated by confidence scores + human-in-the-loop (Phase 6/7).
 3. Quote/signature removal is heuristic — user can edit drafts (Phase 5/7).
-4. Serverless timeouts vs. webhook processing — processing kept short; retryable failure states.
+4. Serverless timeouts vs. webhook processing — intake is fast and idempotent; heavier parsing/AI runs as follow-up processing with retryable failure states.
 5. Toolchain: Node 20.18 below preferred engines for some transitive deps; vitest pinned 3.2.7; Prisma CLI dev-chain audit advisories — none affect the shipped runtime.
-6. Dev SQLite → production PostgreSQL first deploy: `prisma migrate deploy` against an empty PostgreSQL database applies `0_init` + `phase3_core_models` cleanly (no production data exists yet).
+6. Dev SQLite → production PostgreSQL first deploy: `prisma migrate deploy` applies all migrations cleanly (no production data exists yet).

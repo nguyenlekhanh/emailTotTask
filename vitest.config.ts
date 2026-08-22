@@ -8,6 +8,8 @@ export default defineConfig({
     env: {
       // Isolated SQLite database for the test run (see tests/global-setup.ts).
       DATABASE_URL: "file:./test.db",
+      // Shared secret for inbound webhook signature tests (min 32 chars).
+      INBOUND_EMAIL_WEBHOOK_SECRET: "test-inbound-webhook-secret-32-chars!!",
     },
     globalSetup: ["tests/global-setup.ts"],
   },

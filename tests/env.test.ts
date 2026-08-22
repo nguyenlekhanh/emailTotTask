@@ -86,16 +86,30 @@ describe("parseEnv", () => {
           NODE_ENV: "production",
           AUTH_SECRET: "a".repeat(32),
           DATABASE_URL: "postgresql://user:pass@db:5432/mailtask",
+          INBOUND_EMAIL_WEBHOOK_SECRET: "b".repeat(32),
         }),
       ).toThrow(/INBOUND_EMAIL_DOMAIN/);
+    });
+
+    it("rejects production boot without the inbound webhook secret", () => {
+      expect(() =>
+        parseEnv({
+          NODE_ENV: "production",
+          AUTH_SECRET: "a".repeat(32),
+          DATABASE_URL: "postgresql://user:pass@db:5432/mailtask",
+          INBOUND_EMAIL_DOMAIN: "in.example.com",
+        }),
+      ).toThrow(/INBOUND_EMAIL_WEBHOOK_SECRET/);
     });
 
     it("accepts production boot with real configuration", () => {
       const env = parseEnv({
         NODE_ENV: "production",
-        AUTH_SECRET: "a".repeat(32),
+        APP_URL: "https://app.mailtask.ai",
         DATABASE_URL: "postgresql://user:pass@db:5432/mailtask",
+        AUTH_SECRET: "a".repeat(32),
         INBOUND_EMAIL_DOMAIN: "in.example.com",
+        INBOUND_EMAIL_WEBHOOK_SECRET: "b".repeat(32),
       });
 
       expect(env.NODE_ENV).toBe("production");
