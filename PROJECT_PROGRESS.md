@@ -1,94 +1,88 @@
 # MailTask AI — Progress Log
 
-## Phase 2 Implementation Entry (2026-08-22)
+## Phase 3 Implementation Entry (2026-08-22)
 
-- **Current phase:** Phase 2 — Authentication
+- **Current phase:** Phase 3 — Database and Core Task System
 - **Phase status:** COMPLETED
-- **Project state:** Secure email+password authentication with database-backed sessions is live end-to-end: registration, login, logout, protected `/dashboard`, session-aware shell. **Phase 3 has NOT started** — no task/inbox/email/AI models or endpoints exist.
+- **Project state:** Database foundation + user-scoped task system live end-to-end: InboxAddress/Email/Task models, crypto-random inbox addresses (auto-created on signup), full task CRUD REST API with server-side authorization, minimal dashboard UI. **Phase 4 has NOT started** — no inbound email receiving, webhooks, parsing, or AI exist.
 
 ### Completed features
 
-- Registration (`/register`): email + password (8–128 chars) + confirmation, client validation via shared zod schema, server-side enforcement by the auth API (email format, length, duplicates). Auto sign-in after registration.
-- Login (`/login`): generic "Invalid email or password" for unknown emails and wrong passwords (no account enumeration); `?next=` redirect support (open-redirect safe: same-origin path only).
-- Logout: server-side session invalidation; UI sign-out in header and dashboard.
-- Sessions: opaque tokens stored in the `Session` table, delivered as httpOnly `SameSite=Lax` cookies (`mailtask.session_token` over http, `__Secure-…` + `Secure` in production); 7-day expiry; identity derived exclusively from the verified session cookie.
-- Route protection: `/dashboard` requires auth — `proxy.ts` cookie-presence pre-check (Next 16's renamed middleware) + authoritative DB-backed check in the page; `/` `/login` `/register` public; authenticated users visiting `/login`/`/register` are redirected to `/dashboard`.
-- Authenticated shell: header shows the signed-in email + sign-out (desktop & mobile), dashboard shows name/email/session expiry.
-- Environment hardening: `DATABASE_URL` + `AUTH_SECRET` validated; production boot refuses development defaults (fail-fast at server start via `instrumentation.ts`); build phase exempted (`NEXT_PHASE`).
-- Health endpoint now performs a live database check (`checks.database: ok|unreachable`, 503 on failure).
+- Prisma schema extended with `InboxAddress`, `Email` (foundation), `Task`; auth models untouched and fully working.
+- Migrations introduced non-destructively: `0_init` baseline (auth schema, marked applied — no reset, no data loss) + `20260822152727_phase3_core_models`.
+- Inbox address service: 20-char base32 local part (~100 bits entropy, `crypto.randomInt`), `(localPart, domain)` DB unique constraint as authority, collision retry loop, one active address per user; auto-created on signup via Better Auth database hook; `INBOUND_EMAIL_DOMAIN` env (default `in.localhost`, production boot refuses the default).
+- Task CRUD service + REST API (`GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/[id]`): every query scoped by the verified session user; foreign resources uniformly 404 (no existence leak); zod validation on all input (title 1–200, description ≤5000, enum status/priority, strict ISO due dates, page/pageSize bounds); 64KB body guard; responses exclude internal `userId`.
+- Email↔task linking at creation with ownership verification (cross-user `emailId` → 404).
+- Deterministic, paginated listing (newest first, id tiebreaker; count+findMany in one transaction).
+- Minimal dashboard UI: inbox address card with copy, create-task form, task list with inline edit / status select / delete.
+- Health endpoint unchanged; landing page status updated.
 
 ### Incomplete features / deferrals
 
-- Rate limiting on auth endpoints: deferred to Phase 10 (systematic hardening), per plan.
-- Email verification emails: out of MVP scope for this phase (emailVerified stays false; shown on dashboard).
+- Task DRAFT status, AI fields, review/approval → Phase 6/7. Advanced filtering/search/sort → Phase 8. Inbox address rotation UI → Phase 8. Rate limiting → Phase 10. Email ingestion/webhooks/parsing → Phases 4–5.
 
 ### Files created
 
-- `prisma/schema.prisma` (auth-only models)
-- `lib/db.ts`, `lib/auth.ts`, `lib/auth-client.ts`, `lib/auth/session.ts`, `lib/auth-errors.ts`, `lib/validation/auth.ts`
-- `app/api/auth/[...all]/route.ts`
-- `proxy.ts`, `instrumentation.ts`
-- `app/(auth)/login/page.tsx`, `app/(auth)/register/page.tsx`
-- `components/auth/login-form.tsx`, `components/auth/register-form.tsx`, `components/auth/sign-out-button.tsx`
-- `app/dashboard/page.tsx`
-- `tests/auth.test.ts`, `tests/auth-validation.test.ts`, `tests/global-setup.ts`
+- `lib/inbox-address.ts`, `lib/tasks/types.ts`, `lib/tasks/service.ts`, `lib/validation/task.ts`, `lib/api/http.ts`
+- `app/api/tasks/route.ts`, `app/api/tasks/[id]/route.ts`
+- `components/dashboard/copy-button.tsx`, `inbox-address-card.tsx`, `task-form.tsx`, `task-list.tsx`
+- `prisma/migrations/0_init/migration.sql`, `prisma/migrations/20260822152727_phase3_core_models/migration.sql`, `prisma/migrations/migration_lock.toml`
+- `tests/inbox-address.test.ts`, `tests/tasks.test.ts`
 
 ### Files modified
 
-- `lib/env.ts` — DATABASE_URL/AUTH_SECRET defaults + production enforcement (+ build-phase exemption)
-- `app/api/health/route.ts` — live database check
-- `app/layout.tsx` — session-aware header
-- `components/site-header.tsx` — auth area (login/signup vs email/sign-out), Dashboard link
-- `app/page.tsx` — status section + "Create your account" CTA
-- `vitest.config.ts` — test DB env + global setup; `tests/env.test.ts`, `tests/health.test.ts` — updated expectations
-- `package.json` — scripts (`typecheck` runs `next typegen`, added `db:push`/`db:generate`/`postinstall`)
-- `next.config.ts` — `serverExternalPackages` for Prisma
-- `.env.example`, `.gitignore` (db files), `PROJECT_PLAN.md`, `PROJECT_PROGRESS.md`, `PROJECT_RESULT.md`, `README.md`
+- `prisma/schema.prisma` (new models + relations on User)
+- `lib/env.ts` (INBOUND_EMAIL_DOMAIN + production enforcement), `lib/auth.ts` (signup database hook), `lib/auth/session.ts` (`getSessionFromRequest`)
+- `app/dashboard/page.tsx` (task UI), `app/page.tsx` (status section)
+- `tests/env.test.ts` (new domain cases), `.env.example`
+- `PROJECT_PLAN.md`, `PROJECT_PROGRESS.md`, `PROJECT_RESULT.md`, `README.md`
 
 ### Dependencies added
 
-- Runtime: `better-auth@1.7.1`, `@prisma/client@6.19.3`
-- Dev: `prisma@6.19.3`
+- None (existing stack only).
 
 ### Database changes
 
-- Auth-only Prisma models: `User`, `Session`, `Account` (holds scrypt password hash on `providerId: "credential"`), `Verification` — provider SQLite for dev/test (`file:./dev.db` / `file:./test.db` under `prisma/`); production must use PostgreSQL (enforced).
+- `InboxAddress`: unique `(localPart, domain)`, index `(userId, isActive)`, cascade from User.
+- `Email`: unique `(inboxAddressId, messageId)` (dedup), index `(userId, receivedAt)`, cascades from User and InboxAddress; metadata + optional excerpt only.
+- `Task`: indexes `(userId, status)` and `(userId, createdAt)`; cascade from User; `emailId` `SetNull` on Email deletion.
+- Status/priority stored as strings (SQLite has no enums) validated by shared TS enums + zod.
 
 ### API changes
 
-- New: Better Auth HTTP endpoints under `/api/auth/*` (`sign-up/email`, `sign-in/email`, `sign-out`, `get-session`, …) via `app/api/auth/[...all]/route.ts`
-- Updated: `GET /api/health` now reports `checks.database` and returns 503 when the DB is unreachable
+- New: `GET /api/tasks` (paginated list, optional status filter), `POST /api/tasks` (201)
+- New: `GET /api/tasks/[id]`, `PATCH /api/tasks/[id]`, `DELETE /api/tasks/[id]` (204)
+- All: 401 anonymous, 400 validation, 404 missing/foreign, 413 oversized body, safe generic error messages.
 
 ### Tests performed and results
 
 | Check | Command | Result |
 |---|---|---|
-| Full test suite | `npm test` | **PASS — 4 files, 40/40 tests** (14 auth HTTP integration, 13 validation, 12 env, 1 health) |
+| Full test suite | `npm test` | **PASS — 6 files, 71/71 tests** (24 tasks incl. IDOR/pagination/validation, 6 inbox-address, 14 auth regression, 13 auth-validation regression, 13 env, 1 health) |
 | Lint | `npm run lint` | **PASS — 0 errors, 0 warnings** |
 | Type checking | `npm run typecheck` | **PASS** (includes `next typegen`) |
-| Production build | `npm run build` | **PASS** — `/`, `/login`, `/register`, `/dashboard`, `/api/auth/[...all]`, `/api/health` dynamic + Proxy |
-| Production boot without config | `npx next start` (bare) | **Refused** — instrumentation hook fails with ZodError naming DATABASE_URL/AUTH_SECRET; requests return 500 |
-| Production smoke (configured, http) | curl | `/` 200; `/api/health` 200 `{database: ok}`; anonymous `/dashboard` → 307 `/login?next=/dashboard`; register 200 + `__Secure-` httpOnly Secure cookie; wrong password → 401 generic |
-| Dev-server smoke (http) | curl | register → dashboard 200 showing user email; authed `/login` → 307 `/dashboard`; sign-out → `/dashboard` 307 `/login` |
+| Production build | `npm run build` | **PASS** — `/api/tasks` + `/api/tasks/[id]` registered, all routes compile |
+| Migration | `prisma migrate dev` | **PASS** — baseline `0_init` marked applied without reset; `phase3_core_models` applied (auth data preserved) |
+| Runtime smoke (dev server) | curl | register → dashboard shows `xxxxxxxxxxxxxxxxxxxx@in.localhost`; create 201; PATCH → 200 IN_PROGRESS; list 200; anonymous 401; **user B read/delete A's task → 404 both, A's task intact (200)**; A delete → 204; after delete → 404; health `{database: ok}` |
 
-### Security considerations (verified)
+### Security verification
 
-- Passwords hashed with scrypt (Better Auth default); plaintext never stored, logged, or returned (integration test asserts hash absence from all response bodies).
-- Session cookies httpOnly, SameSite=Lax, Secure in production; identity only from the server-verified session — client-supplied user IDs are never read (test: each cookie resolves to its own user; forged/tampered tokens → null).
-- Generic 401 for unknown email vs wrong password (identical message+code, test-asserted); duplicate registration rejected case-insensitively without creating accounts.
-- CSRF: Better Auth origin verification on state-changing endpoints; forms talk same-origin only.
-- No secrets in code; `.env*` gitignored; production boot refuses dev defaults.
-- Errors mapped to safe messages in `lib/auth-errors.ts`; no stack traces or DB errors reach clients.
+- **IDOR**: cross-user read/update/delete tested at service AND API level → uniform 404 with the generic message "Resource not found." — no existence leak; victim's data intact after attack attempts.
+- **Authorization**: identity only from the verified session cookie (`getSessionFromRequest` → Better Auth); every Prisma query filtered by `userId`; `updateMany`/`deleteMany` scope atomically; client-supplied IDs are never trusted as ownership proof.
+- **Mass assignment**: update schema whitelists title/description/priority/status/dueDate only — `userId`, `emailId`, timestamps, and internal fields are not client-settable.
+- **Injection**: all queries via Prisma parameterization; malformed/path-traversal IDs → 404.
+- **Oversized payloads**: title/description caps, 64KB body guard (413), pagination bounded (pageSize ≤100 → else 400).
+- **Predictable addresses**: 100-bit random local parts (tested format + uniqueness + collision retry); no sequential IDs exposed.
+- **Logging**: server-side logs contain only error messages — no task content, no credentials.
 
 ### Known issues
 
-- `npm audit`: 3 high-severity advisories in the Prisma CLI dev chain (`deepmerge-ts` via `@prisma/config`) — dev tooling only; not force-fixed per phase rules (fix would downgrade Prisma).
-- Node 20.18.3 is below the preferred engine for some transitive deps (`eslint-visitor-keys`, `@noble/*`) — warnings only.
-- Production-mode servers over plain http on localhost: Secure session cookies won't replay by design; use the dev server or https for local testing.
+- Unchanged from Phase 2: Prisma CLI dev-chain audit advisories (dev tooling only), Node 20.18 engine warnings, Secure-cookie-over-http-localhost note.
+- SQLite lacks DB-level enum enforcement for status/priority (validated application-side; PostgreSQL deploy in Phase 12 keeps the same string columns).
 
 ### Next phase
 
-- **Phase 3 — Database and Core Task System** (status NOT_STARTED). Do not begin without explicit instruction.
+- **Phase 4 — Inbound Email Infrastructure** (status NOT_STARTED). Do not begin without explicit instruction.
 
 ## Phase status summary
 
@@ -96,7 +90,7 @@
 |---|---|---|
 | 1 | Project Foundation | COMPLETED |
 | 2 | Authentication | COMPLETED |
-| 3 | Database and Core Task System | NOT_STARTED |
+| 3 | Database and Core Task System | COMPLETED |
 | 4 | Inbound Email Infrastructure | NOT_STARTED |
 | 5 | Email Parsing and Normalization | NOT_STARTED |
 | 6 | AI Task Extraction | NOT_STARTED |
@@ -109,33 +103,43 @@
 
 ---
 
+## Phase 2 Implementation Entry (2026-08-22)
+
+- **Current phase:** Phase 2 — Authentication
+- **Phase status:** COMPLETED
+- **Project state:** Secure email+password authentication with database-backed sessions live end-to-end: registration, login, logout, protected `/dashboard`, session-aware shell.
+
+### Completed work (summary)
+
+Better Auth 1.7.1 (stable Next 16 choice over beta next-auth) + Prisma adapter; scrypt password hashing; httpOnly `SameSite=Lax` session cookies (`__Secure-` prefix in production); `/login`, `/register`, protected `/dashboard`; `proxy.ts` cookie pre-check + authoritative page-level session check; `instrumentation.ts` fail-fast env enforcement (production refuses dev defaults); shared zod auth validation; generic 401 (no account enumeration).
+
+### Tests and verification (Phase 2)
+
+`npm test` 40/40 · lint clean · typecheck clean · build pass · bare production boot refused (ZodError) · production + dev runtime smoke tests all green (register/login/logout/redirects/health/cookie flags).
+
+### Known issues (Phase 2)
+
+Prisma CLI dev-chain audit advisories; Node engine warnings; Secure cookies don't replay over http in production mode (by design).
+
+---
+
 ## Phase 1 Implementation Entry (2026-08-22)
 
 - **Current phase:** Phase 1 — Project Foundation
 - **Phase status:** COMPLETED
-- **Project state:** Next.js 16 application foundation scaffolded, configured, tested, and production-build verified. No business features implemented (by design — those belong to Phases 2–12).
+- **Project state:** Next.js 16 application foundation scaffolded, configured, tested, and production-build verified.
 
-> Implementation started with Phase 1 and Phase 1 only. No authentication, database models, email receiving, AI, or billing code exists yet.
+### Completed work (summary)
 
-### Completed work
-
-- Scaffolded Next.js 16.3.2 (App Router, TypeScript strict, no src dir, `@/*` alias) with Tailwind CSS v4 and ESLint 9 via create-next-app.
-- Initialized shadcn/ui (base-nova style on Base UI primitives, neutral palette, CSS variables with dark-mode tokens); added button, card, badge, separator, input, label components.
-- Implemented zod-based environment validation (`lib/env.ts`): pure `parseEnv()` + cached `getEnv()`, safe defaults for `NODE_ENV`/`APP_URL`, all later-phase variables declared optional.
-- Implemented `GET /api/health` (`app/api/health/route.ts`): JSON status payload with uptime and checks; returns 503 if env validation fails; reports `database: "not_configured"` until Phase 3.
-- Built responsive application shell: root layout with metadata and Geist fonts, sticky site header with mobile hamburger menu, site footer, landing page (hero, how-it-works, development-status sections).
-- Added error handling pages: `app/error.tsx`, `app/global-error.tsx`, `app/not-found.tsx`.
-- Added secure production-oriented defaults in `next.config.ts`: `poweredByHeader: false`, `reactStrictMode: true`, security headers on all routes (X-Content-Type-Options, X-Frame-Options: DENY, Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy).
-- Set up vitest with `@` alias resolution, prettier with tailwindcss class sorting, npm scripts (`test`, `test:watch`, `typecheck`, `format`, `format:check`).
-- Committed `.env.example` (documented per phase); `.env*` gitignored with `!.env.example` exception.
+Next.js 16.3.2 + TypeScript strict + Tailwind v4 + shadcn/ui (base-nova on Base UI); zod env validation; `/api/health`; responsive shell (header/footer/landing); error pages; security headers; vitest + prettier + eslint; `.env.example`.
 
 ### Tests and verification (Phase 1)
 
-`npm test` 8/8 · `npm run lint` 0 problems · `npm run typecheck` pass · `npm run build` pass · runtime smoke: `/api/health` 200 with security headers, `/` 200.
+`npm test` 8/8 · lint clean · typecheck clean · build pass · runtime smoke: health 200 with security headers.
 
 ### Known issues (Phase 1)
 
-- `vitest@4.1.11` failed to start on the local Node 20.18 runtime (`ERR_REQUIRE_ESM` on `std-env`); resolved by pinning `vitest@3.2.7`.
+`vitest@4` incompatible with local Node runtime → pinned 3.2.7.
 
 ---
 
@@ -145,13 +149,6 @@
 - **Phase status:** PLANNING COMPLETED
 - **Project state:** Empty repository — no code, no dependencies, no configuration existed before this phase.
 
-> **Implementation has NOT started.** No application code has been written, no dependencies installed, no database created.
-
 ## Completed planning work
 
-- Inspected repository (found empty — greenfield project, no existing conventions to respect).
-- Defined technology stack (Next.js + TypeScript + Tailwind + shadcn/ui, PostgreSQL + Prisma, NextAuth, OpenAI-compatible API, Stripe, Vercel).
-- Defined data model: User, InboxAddress, Email, Task, AIGeneration, Subscription, Notification.
-- Defined 12-phase implementation plan with per-phase objectives, tests, security considerations, and completion criteria.
-- Defined failure-handling matrix for 16 edge-case scenarios (dedup, invalid AI JSON, prompt injection, oversized/malicious emails, idempotent approval, etc.).
-- Defined privacy approach: store sanitized excerpts only, user-triggered deletion, no email content in logs.
+- Greenfield analysis; technology stack; data model (User, InboxAddress, Email, Task, AIGeneration, Subscription, Notification); 12-phase plan; failure-handling matrix; privacy approach (sanitized excerpts only, no email content in logs).

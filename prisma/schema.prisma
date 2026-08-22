@@ -16,15 +16,18 @@ datasource db {
 }
 
 model User {
-  id            String    @id
+  id            String         @id
   name          String
-  email         String    @unique
-  emailVerified Boolean   @default(false)
+  email         String         @unique
+  emailVerified Boolean        @default(false)
   image         String?
-  createdAt     DateTime  @default(now())
-  updatedAt     DateTime  @updatedAt
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
   accounts      Account[]
   sessions      Session[]
+  inboxAddresses InboxAddress[]
+  emails        Email[]
+  tasks         Task[]
 }
 
 model Session {
@@ -68,4 +71,78 @@ model Verification {
   updatedAt  DateTime?
 
   @@index([identifier])
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 — Core task system.
+//
+// Enums: SQLite (dev/test) does not support Prisma enums, so status/priority
+// are strings whose allowed values are enforced by the shared TypeScript
+// enums + zod schemas in lib/tasks/types.ts and lib/validation/task.ts. The
+// schema stays portable to PostgreSQL (production).
+// ---------------------------------------------------------------------------
+
+// The unique per-user inbound address (e.g. abc123@in.example.com).
+// localPart is generated server-side with cryptographic randomness (never
+// sequential). Uniqueness of the full address is enforced by the
+// (localPart, domain) unique constraint. A user may hold historical
+// (isActive=false) addresses after rotation; exactly one active address is
+// guaranteed by lib/inbox-address.ts, the only writer.
+model InboxAddress {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  localPart String
+  domain    String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  emails    Email[]
+
+  @@unique([localPart, domain])
+  @@index([userId, isActive])
+}
+
+// Persistence structure for inbound emails. Phase 3 stores only metadata and
+// an optional size-limited sanitized excerpt — raw email bodies and
+// attachments are never stored (privacy decision from the project plan).
+model Email {
+  id             String        @id @default(cuid())
+  userId         String
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  inboxAddressId String
+  inboxAddress   InboxAddress  @relation(fields: [inboxAddressId], references: [id], onDelete: Cascade)
+  messageId      String
+  fromAddress    String?
+  toAddress      String?
+  subject        String?
+  excerpt        String?
+  receivedAt     DateTime      @default(now())
+  status         String        @default("RECEIVED")
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  tasks          Task[]
+
+  @@unique([inboxAddressId, messageId])
+  @@index([userId, receivedAt])
+}
+
+// Core task. Belongs to exactly one user; may optionally link to the Email
+// it originated from. Deleting the source Email nulls the link (task kept).
+model Task {
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  emailId     String?
+  email       Email?    @relation(fields: [emailId], references: [id], onDelete: SetNull)
+  title       String
+  description String?
+  status      String    @default("TODO")
+  priority    String    @default("MEDIUM")
+  dueDate     DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([userId, status])
+  @@index([userId, createdAt])
 }

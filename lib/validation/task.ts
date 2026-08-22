@@ -1,0 +1,66 @@
+import { z } from "zod";
+import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/tasks/types";
+
+/**
+ * Server-side task input validation. Lengths bound every text field so no
+ * arbitrarily large payload reaches the database.
+ */
+
+export const TASK_TITLE_MAX = 200;
+export const TASK_DESCRIPTION_MAX = 5_000;
+
+export const taskIdSchema = z.string().trim().min(1).max(64);
+
+export const taskTitleSchema = z
+  .string()
+  .trim()
+  .min(1, "Title is required.")
+  .max(TASK_TITLE_MAX, `Title must be at most ${TASK_TITLE_MAX} characters.`);
+
+export const taskDescriptionSchema = z
+  .string()
+  .trim()
+  .max(
+    TASK_DESCRIPTION_MAX,
+    `Description must be at most ${TASK_DESCRIPTION_MAX} characters.`,
+  );
+
+export const taskStatusSchema = z.enum(TASK_STATUSES);
+export const taskPrioritySchema = z.enum(TASK_PRIORITIES);
+
+/** Strict ISO 8601 datetime (UTC "Z" or explicit offset). */
+export const taskDueDateSchema = z.iso.datetime({ offset: true });
+
+export const createTaskSchema = z
+  .object({
+    title: taskTitleSchema,
+    description: taskDescriptionSchema.nullish().default(null),
+    priority: taskPrioritySchema.default("MEDIUM"),
+    status: taskStatusSchema.default("TODO"),
+    dueDate: taskDueDateSchema.nullish().default(null),
+    emailId: taskIdSchema.nullish().default(null),
+  })
+  .strip();
+
+export const updateTaskSchema = z
+  .object({
+    title: taskTitleSchema.optional(),
+    description: taskDescriptionSchema.nullish(),
+    priority: taskPrioritySchema.optional(),
+    status: taskStatusSchema.optional(),
+    dueDate: taskDueDateSchema.nullish(),
+  })
+  .strip()
+  .refine((data) => Object.values(data).some((value) => value !== undefined), {
+    message: "Provide at least one field to update.",
+  });
+
+export const listTasksSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  status: taskStatusSchema.optional(),
+});
+
+export type CreateTaskInput = z.output<typeof createTaskSchema>;
+export type UpdateTaskInput = z.output<typeof updateTaskSchema>;
+export type ListTasksInput = z.output<typeof listTasksSchema>;

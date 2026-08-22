@@ -1,6 +1,6 @@
 # MailTask AI — Implementation Plan
 
-> Status: IN PROGRESS — Phase 1 COMPLETED (2026-08-22), Phase 2 COMPLETED (2026-08-22). Phases 3–12 NOT_STARTED.
+> Status: IN PROGRESS — Phase 1 COMPLETED (2026-08-22), Phase 2 COMPLETED (2026-08-22), Phase 3 COMPLETED (2026-08-22). Phases 4–12 NOT_STARTED.
 
 ## Overview
 
@@ -87,7 +87,7 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
   - Tests: 14 HTTP-level integration tests (`tests/auth.test.ts` driving the real handler), 13 validation tests, updated env tests, updated health test — 40 total, all passing.
 
 ### Phase 3 — Database and Core Task System
-- **Status:** NOT_STARTED
+- **Status:** COMPLETED (2026-08-22)
 - **Objective:** Full Prisma schema and CRUD task management.
 - **Features:** InboxAddress generation on signup; task CRUD API + UI (create, list, update status/priority/due date, delete); server-side authorization on all task operations.
 - **Files:** `prisma/schema.prisma`, `lib/db.ts`, `app/(app)/tasks/*`, `lib/tasks/service.ts`.
@@ -96,6 +96,15 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
 - **Tests:** task service unit tests; authorization tests (user A cannot access user B's tasks).
 - **Security:** every query filtered by `userId`; input validation with zod.
 - **Completion criteria:** manual task creation and management works end-to-end for an authenticated user.
+- **As implemented:**
+  - Prisma migrations introduced non-destructively: the Phase 2 auth schema was baselined as migration `0_init` (marked applied, no reset), then `20260822152727_phase3_core_models` added the new models. Dev/test still use SQLite (`db push` for the ephemeral test DB); production stays PostgreSQL — schema is provider-portable.
+  - New models: `InboxAddress` (unique `(localPart, domain)`, isActive, cascade from User), `Email` (foundation only: metadata + optional size-limited excerpt; unique `(inboxAddressId, messageId)` dedup; **no raw bodies, no attachments**), `Task` (statuses TODO/IN_PROGRESS/COMPLETED/CANCELLED, priorities LOW/MEDIUM/HIGH, nullable dueDate, optional Email link with `SetNull`).
+  - SQLite does not support Prisma enums → status/priority are string columns validated by shared TS const enums + zod at every boundary (`lib/tasks/types.ts`).
+  - Inbox address generation (`lib/inbox-address.ts`): 20-char base32 local part from `crypto.randomInt` (~100 bits entropy), DB unique constraint authoritative, collision retry (injectable generator, tested), created automatically via a Better Auth `databaseHooks.user.create.after` hook (failure-tolerant + lazy re-ensure on dashboard). Domain from `INBOUND_EMAIL_DOMAIN` env (default `in.localhost`, required in production).
+  - Task CRUD: `lib/tasks/service.ts` (every query scoped by the session user id; foreign resources uniformly NOT_FOUND — no existence leaks) + REST endpoints `GET/POST /api/tasks`, `GET/PATCH/DELETE /api/tasks/[id]` with zod validation (title ≤200, description ≤5000, strict ISO due dates, page ≤1/pageSize ≤100) and a 64KB body guard. `userId`/timestamps are never client-writable; responses never include `userId`.
+  - Minimal dashboard UI (validation only, not the Phase 8 dashboard): inbox address card with copy button, task create form, task list with inline edit, status select, and delete.
+  - Email linking at creation requires the email to belong to the authenticated user (cross-user `emailId` → 404).
+  - Tests: 31 new (inbox generation/uniqueness/collision/hook, DB relationships + dedup constraint + all three cascade behaviors, service CRUD + IDOR, API CRUD + IDOR + validation + malformed IDs, schema validation, deterministic pagination + bounded page size) — 71 total, all passing.
 
 ### Phase 4 — Inbound Email Infrastructure
 - **Status:** NOT_STARTED

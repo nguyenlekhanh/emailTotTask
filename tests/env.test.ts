@@ -9,6 +9,7 @@ describe("parseEnv", () => {
     expect(env.NODE_ENV).toBe("development");
     expect(env.APP_URL).toBe("http://localhost:3000");
     expect(env.DATABASE_URL).toBe(DEV_DATABASE_URL);
+    expect(env.INBOUND_EMAIL_DOMAIN).toBe("in.localhost");
     expect(env.AUTH_SECRET).toBeTruthy();
     expect(env.AUTH_SECRET?.length).toBeGreaterThanOrEqual(32);
   });
@@ -19,6 +20,7 @@ describe("parseEnv", () => {
       APP_URL: "https://app.mailtask.ai",
       DATABASE_URL: "postgresql://user:pass@localhost:5432/mailtask",
       AUTH_SECRET: "a".repeat(32),
+      INBOUND_EMAIL_DOMAIN: "in.example.com",
       INBOUND_EMAIL_WEBHOOK_SECRET: "b".repeat(32),
     });
 
@@ -78,14 +80,26 @@ describe("parseEnv", () => {
       ).toThrow(z.ZodError);
     });
 
+    it("rejects production boot with the development inbound email domain", () => {
+      expect(() =>
+        parseEnv({
+          NODE_ENV: "production",
+          AUTH_SECRET: "a".repeat(32),
+          DATABASE_URL: "postgresql://user:pass@db:5432/mailtask",
+        }),
+      ).toThrow(/INBOUND_EMAIL_DOMAIN/);
+    });
+
     it("accepts production boot with real configuration", () => {
       const env = parseEnv({
         NODE_ENV: "production",
         AUTH_SECRET: "a".repeat(32),
         DATABASE_URL: "postgresql://user:pass@db:5432/mailtask",
+        INBOUND_EMAIL_DOMAIN: "in.example.com",
       });
 
       expect(env.NODE_ENV).toBe("production");
+      expect(env.INBOUND_EMAIL_DOMAIN).toBe("in.example.com");
     });
 
     it("allows development defaults during a production build (NEXT_PHASE)", () => {

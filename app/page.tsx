@@ -44,7 +44,6 @@ const workflowSteps = [
 ];
 
 const plannedPhases = [
-  "Database and core task system with your inbound address",
   "Inbound email infrastructure with verified webhooks",
   "Email parsing and normalization",
   "AI task extraction with strict validation",
@@ -56,7 +55,7 @@ export default function Home() {
   return (
     <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
       <section className="flex flex-col items-center gap-6 py-20 text-center sm:py-28">
-        <Badge variant="secondary">Phase 2 · Authentication complete</Badge>
+        <Badge variant="secondary">Phase 3 · Core task system complete</Badge>
         <h1 className="max-w-3xl text-4xl font-semibold tracking-tight text-balance sm:text-5xl">
           Turn forwarded emails into tasks you can actually track
         </h1>
@@ -112,12 +111,12 @@ export default function Home() {
           <CardHeader>
             <div className="flex flex-wrap items-center gap-3">
               <CardTitle className="text-2xl">Development status</CardTitle>
-              <Badge variant="outline">Authentication · Phase 2 of 12</Badge>
+              <Badge variant="outline">Task system · Phase 3 of 12</Badge>
             </div>
             <CardDescription>
-              MailTask AI is being built in 12 verified phases. The foundation
-              and secure authentication (registration, login, sessions,
-              protected routes) are complete.
+              MailTask AI is being built in 12 verified phases. The foundation,
+              secure authentication, and the core task system (unique inbox
+              address, task CRUD, dashboard) are complete.
             </CardDescription>
           </CardHeader>
           <CardContent>

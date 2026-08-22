@@ -5,6 +5,7 @@ import { z } from "zod";
  * NODE_ENV=production so production boots require real configuration.
  */
 export const DEV_DATABASE_URL = "file:./dev.db"; // resolves to prisma/dev.db
+export const DEV_INBOUND_EMAIL_DOMAIN = "in.localhost";
 const DEV_AUTH_SECRET = "development-only-auth-secret-do-not-use-in-production";
 
 /**
@@ -36,6 +37,9 @@ const envSchema = z
     // Inbound email webhook (Phase 4)
     INBOUND_EMAIL_WEBHOOK_SECRET: z.string().min(32).optional(),
 
+    // Inbound email domain (Phase 3: builds the user-facing inbox address)
+    INBOUND_EMAIL_DOMAIN: z.string().min(1).default(DEV_INBOUND_EMAIL_DOMAIN),
+
     // Notifications (Phase 9)
     RESEND_API_KEY: z.string().min(1).optional(),
     EMAIL_FROM: z.string().min(1).optional(),
@@ -65,6 +69,14 @@ const envSchema = z
         code: "custom",
         path: ["AUTH_SECRET"],
         message: "AUTH_SECRET must be set to a unique secret in production.",
+      });
+    }
+    if (env.INBOUND_EMAIL_DOMAIN === DEV_INBOUND_EMAIL_DOMAIN) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["INBOUND_EMAIL_DOMAIN"],
+        message:
+          "INBOUND_EMAIL_DOMAIN must be set to the real inbound domain in production.",
       });
     }
   });

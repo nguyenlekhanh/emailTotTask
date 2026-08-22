@@ -4,7 +4,7 @@ Turn forwarded emails into actionable tasks with AI.
 
 ## Project Purpose
 
-MailTask AI gives every user a unique inbound email address (e.g. `abc123@in.yourapp.com`). Forward any email to it and the system extracts the actionable requests inside, turning them into task drafts you review, edit, and approve — so nothing buried in your inbox falls through the cracks.
+MailTask AI gives every user a unique inbound email address (e.g. `abc123@in.example.com`). Forward any email to it and the system extracts the actionable requests inside, turning them into task drafts you review, edit, and approve — so nothing buried in your inbox falls through the cracks.
 
 ## Core Workflow
 
@@ -19,42 +19,55 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - **Framework:** Next.js 16 (App Router) + TypeScript (strict)
 - **UI:** Tailwind CSS v4 + shadcn/ui (base-nova style on Base UI primitives)
 - **Auth:** Better Auth 1.7 (email + password, scrypt hashing, database sessions)
-- **Database:** Prisma 6 — SQLite in dev/test, PostgreSQL in production
+- **Database:** Prisma 6 with migrations — SQLite in dev/test, PostgreSQL in production
 - **AI:** OpenAI-compatible API with structured JSON output (from Phase 6)
 - **Payments:** Stripe (from Phase 11)
 - **Inbound email:** signed webhook provider (chosen in Phase 4)
 - **Testing:** Vitest · **Formatting:** Prettier · **Linting:** ESLint 9
 - **Deployment:** Vercel + managed PostgreSQL (Phase 12)
 
-## Authentication (implemented in Phase 2)
+## What Works Today (Phases 1–3)
 
-- Register with email + password (8+ characters) + confirmation; login with generic error messages (no account enumeration); logout revokes the session server-side.
-- Sessions are opaque tokens stored in the database, delivered as httpOnly `SameSite=Lax` cookies (`Secure` + `__Secure-` prefix in production); identity is resolved exclusively from the verified session cookie.
-- `/dashboard` is protected (proxy pre-check + authoritative server-side session check); `/`, `/login`, `/register` are public; authenticated users are redirected away from the auth pages.
+**Authentication (Phase 2):** register/login/logout with email + password (8+ chars); sessions are opaque DB-backed tokens in httpOnly `SameSite=Lax` cookies (`Secure` + `__Secure-` prefix in production); `/dashboard` is protected; generic login errors (no account enumeration).
+
+**Core task system (Phase 3):**
+
+- Every user gets a **unique inbound address** automatically at signup — 20 random base32 characters (~100 bits of entropy), e.g. `otw3jp7atgov2sejjbcz@in.localhost` in dev. Displayed on the dashboard with a copy button; inbound processing arrives in Phase 4.
+- Full **task CRUD** with statuses `TODO / IN_PROGRESS / COMPLETED / CANCELLED`, priorities `LOW / MEDIUM / HIGH`, optional due dates (strict ISO 8601), and optional link to a source email.
+- Dashboard: create tasks, list them (newest first), edit inline, change status, delete.
+- Every query is scoped to the authenticated user — cross-user access is tested and returns a uniform 404.
+
+## Task API
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/tasks?page=&pageSize=&status=` | Paginated list of your tasks |
+| `POST` | `/api/tasks` | Create (title required; description/priority/status/dueDate/emailId optional) |
+| `GET` | `/api/tasks/[id]` | Retrieve one of your tasks |
+| `PATCH` | `/api/tasks/[id]` | Update title/description/priority/status/dueDate |
+| `DELETE` | `/api/tasks/[id]` | Delete |
+
+All endpoints require the session cookie (401 otherwise), validate input server-side (400), return 404 for missing **or foreign** resources, and reject bodies over 64KB (413).
 
 ## Architecture
 
 Single Next.js application (no microservices) with:
 
-- Session-scoped task/dashboard UI
-- Idempotent, signature-verified inbound email webhook (Message-ID dedup) — Phase 4
-- Sanitizing email parser (HTML stripped, quotes/signatures removed, size-limited) — Phase 5
-- AI extraction with schema validation, confidence scores, and prompt-injection defense — Phase 6
-- Draft-first workflow: AI never creates final tasks without user approval
-- Data model: User, InboxAddress, Email, Task, AIGeneration, Subscription, Notification
-- Environment validation via zod (`lib/env.ts`) — production refuses to boot with development defaults
-- `GET /api/health` endpoint with live database check for uptime monitoring
-- Security headers on all routes (X-Content-Type-Options, X-Frame-Options, Referrer-Policy, Permissions-Policy, COOP)
+- Session-scoped dashboard UI; task data access centralized in a user-scoped service layer
+- `Email` persistence model ready for Phase 4 (metadata + optional sanitized excerpt only — raw bodies/attachments never stored; `(inboxAddressId, messageId)` unique constraint for duplicate-webhook protection)
+- Planned: signature-verified inbound webhook (Phase 4), sanitizing parser (Phase 5), schema-validated AI extraction (Phase 6), draft-first approval workflow (Phase 7)
+- Environment validation via zod — production refuses to boot with development defaults
+- `GET /api/health` with live database check; security headers on all routes
 
 ## Development Status
 
-**Phases 1–2 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 3–12 have not started.
+**Phases 1–3 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 4–12 have not started.
 
 | Phase | Name | Status |
 |---|---|---|
 | 1 | Project Foundation | **COMPLETED** |
 | 2 | Authentication | **COMPLETED** |
-| 3 | Database and Core Task System | NOT_STARTED |
+| 3 | Database and Core Task System | **COMPLETED** |
 | 4 | Inbound Email Infrastructure | NOT_STARTED |
 | 5 | Email Parsing and Normalization | NOT_STARTED |
 | 6 | AI Task Extraction | NOT_STARTED |
@@ -70,19 +83,20 @@ Explicitly out of scope for the MVP: Gmail/Outlook OAuth, automatic mailbox moni
 ## Getting Started
 
 ```bash
-npm install         # also generates the Prisma client
-npm run db:push     # create the SQLite dev database (prisma/dev.db)
-npm run dev         # http://localhost:3000
+npm install            # also generates the Prisma client
+npm run db:push        # create/Update the SQLite dev database (prisma/dev.db)
+npm run dev            # http://localhost:3000
 ```
 
-No environment variables are required for development. Optional/required-by-environment variables are documented in `.env.example`:
+No environment variables are required for development. See `.env.example`:
 
 | Variable | Dev default | Notes |
 |---|---|---|
 | `DATABASE_URL` | `file:./dev.db` (SQLite) | Must be PostgreSQL in production |
 | `AUTH_SECRET` | development-only value | 32+ random chars; required in production |
+| `INBOUND_EMAIL_DOMAIN` | `in.localhost` | Domain of user inbox addresses; real domain required in production |
 
-The app **refuses to boot in production** with the development defaults.
+Database commands: `npm run db:push` (sync schema), `npx prisma migrate deploy` (apply migrations — use this in production).
 
 Useful scripts:
 
@@ -90,15 +104,15 @@ Useful scripts:
 |---|---|
 | `npm run dev` | Development server |
 | `npm run build` / `npm start` | Production build / serve |
-| `npm test` | Run the vitest suite (40 tests) |
+| `npm test` | Run the vitest suite (71 tests) |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Route typegen + TypeScript check |
 | `npm run db:push` | Apply the Prisma schema to the database |
 | `npm run format` | Prettier formatting |
 
-### Testing authentication
+### Testing
 
-`npm test` covers the full auth surface: registration, validation, duplicate/case-insensitive emails, scrypt hash storage, login (valid/invalid/no-enumeration), session resolution from cookies only, tampered-token rejection, logout invalidation, and environment enforcement. Manual flow: open `/register`, create an account, visit `/dashboard`, refresh (session persists), sign out, try `/dashboard` (redirected to `/login`), try a wrong password (generic error).
+`npm test` covers: environment validation, auth input schemas, HTTP-level auth integration (registration, login, sessions, logout, no-enumeration), inbox address generation/uniqueness/collision-retry/signup-hook, task database relationships + cascade behavior + dedup constraint, task service and API CRUD, cross-user access (IDOR) rejection at both layers, input validation, and deterministic bounded pagination. Manual task flow: register → dashboard (shows your inbox address) → create/edit/complete/delete tasks.
 
 ## How the Project Is Being Developed
 

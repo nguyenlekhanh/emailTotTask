@@ -1,24 +1,23 @@
 # MailTask AI — Project Result
 
-> **Phases 1–2 of 12 (Project Foundation, Authentication) are implemented and fully verified. Phases 3–12 have not started; sections below describing them remain the approved plan.**
+> **Phases 1–3 of 12 (Project Foundation, Authentication, Database & Core Task System) are implemented and fully verified. Phases 4–12 have not started; sections describing them remain the approved plan.**
 
 ## Summary
 
-MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.yourapp.com`). Forwarded emails arrive via a provider webhook, are parsed and cleaned, run through an AI extraction step that returns strict JSON task drafts, and become final tasks after user review/edit/approval.
+MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails will arrive via a provider webhook (Phase 4), be parsed and cleaned (Phase 5), run through AI extraction (Phase 6), and become final tasks after user review/edit/approval (Phase 7).
 
-Implemented so far: the Next.js 16 foundation (Phase 1) and secure authentication (Phase 2) — registration, login, logout, database-backed sessions, protected `/dashboard`, session-aware UI, environment fail-fast enforcement, and a 40-test suite with lint/typecheck/build all passing.
+Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), and the database + core task system (Phase 3) — InboxAddress/Email/Task models with migrations, crypto-random inbox addresses, fully user-scoped task CRUD REST API, and a minimal dashboard. 71 tests, lint, typecheck, and production build all pass.
 
 ## Architecture decisions
 
-- **Monolithic Next.js app** (App Router): frontend, API routes, and server logic in one deployable unit — no microservices. *(Next.js 16.3.2, React 19.2.8, App Router, `@/*` import alias.)*
-- **Component system:** shadcn/ui, base-nova style on **Base UI primitives**, neutral palette, CSS-variable design tokens including dark mode.
-- **Authentication: Better Auth 1.7.1** *(Phase 2 decision)* — the phase plan suggested Auth.js/NextAuth; the App Router-native next-auth is still in beta (5.0.0-beta.32) while Better Auth is stable and officially supports Next 16 + React 19 + Prisma. It fills the identical architectural role: a server-side session API exposed over HTTP, httpOnly cookies, origin-checked (CSRF) state changes, credential hashing. All usage is centralized in `lib/auth.ts`, so the surface remains swappable.
-- **Password hashing:** Better Auth's built-in **scrypt** (Node `crypto`, memory-hard, no native modules). Hashes live only in `Account.password` (`providerId: "credential"`). Policy: 8–128 characters, no composition theatre.
-- **Database:** PostgreSQL + Prisma in production; **SQLite for dev/test** (no local PostgreSQL in the dev environment). `lib/env.ts` refuses production boot with the dev defaults. Phase 3 moves the provider to PostgreSQL (schema-compatible models).
-- **Provider-agnostic inbound email** (Phase 4): any provider offering a signed inbound webhook.
-- **AI behind a validation boundary** (Phase 6): strict JSON schema validated with zod; email content passed as untrusted data (prompt-injection defense); audited in `AIGeneration`.
-- **Draft-first workflow** (Phase 7): AI never creates final tasks without explicit approval.
-- **Fail-fast environment validation:** zod schema (`lib/env.ts`) with dev defaults; production requires real `DATABASE_URL`/`AUTH_SECRET`, enforced at server start via `instrumentation.ts` (build phase exempt via `NEXT_PHASE`).
+- **Monolithic Next.js app** (App Router): frontend, API routes, and server logic in one deployable unit. *(Next.js 16.3.2, React 19.2.8, `@/*` alias.)*
+- **Component system:** shadcn/ui, base-nova style on Base UI primitives.
+- **Authentication: Better Auth 1.7.1** — stable, officially supports Next 16/React 19/Prisma (next-auth v5 still beta). Server-side session API over HTTP, httpOnly cookies, origin-checked CSRF, scrypt hashing.
+- **Database:** PostgreSQL in production, SQLite for dev/test, Prisma 6 with migrations (baselined in Phase 3 without resetting dev data). Schema stays provider-portable; status/priority columns are strings (SQLite has no Prisma enums) validated application-side by shared TS enums + zod.
+- **Provider-agnostic inbound email** (Phase 4): signed inbound webhook; the `Email` persistence structure is ready.
+- **AI behind a validation boundary** (Phase 6, planned): strict JSON + zod, untrusted-data framing, audited in `AIGeneration`.
+- **Draft-first workflow** (Phase 7, planned): AI never creates final tasks without approval.
+- **Fail-fast environment validation:** zod schema; production refuses dev defaults for `DATABASE_URL`, `AUTH_SECRET`, and `INBOUND_EMAIL_DOMAIN` (enforced at boot via `instrumentation.ts`).
 
 ## Phase breakdown
 
@@ -26,7 +25,7 @@ Implemented so far: the Next.js 16 foundation (Phase 1) and secure authenticatio
 |---|---|---|---|
 | 1 | Project Foundation | **COMPLETED** | Next.js scaffold, env validation, health check, test setup |
 | 2 | Authentication | **COMPLETED** | Register/login/logout, sessions, route protection |
-| 3 | Database and Core Task System | NOT_STARTED | Full schema, inbox address generation, task CRUD + authz |
+| 3 | Database and Core Task System | **COMPLETED** | Inbox addresses, Email foundation, task CRUD + authz |
 | 4 | Inbound Email Infrastructure | NOT_STARTED | Signed webhook, recipient validation, dedup, idempotent intake |
 | 5 | Email Parsing and Normalization | NOT_STARTED | MIME parse, HTML sanitize, quote/signature removal, truncation |
 | 6 | AI Task Extraction | NOT_STARTED | Strict-JSON extraction, validation/repair, drafts, audit, injection defense |
@@ -37,154 +36,131 @@ Implemented so far: the Next.js 16 foundation (Phase 1) and secure authenticatio
 | 11 | Billing | NOT_STARTED | Stripe subscriptions, plan limits, webhook sync |
 | 12 | Production Deployment | NOT_STARTED | Vercel + managed Postgres, DNS/domain verification, runbook |
 
-## Phase 2 result — Authentication
+## Phase 3 result — Database and Core Task System
 
-### Authentication architecture
+### Database architecture
 
-Better Auth instance in `lib/auth.ts` (Prisma adapter, `cookiePrefix: "mailtask"`, credentials provider with auto sign-in, password policy 8–128). HTTP surface mounted at `app/api/auth/[...all]/route.ts` (single catch-all handler → `auth.handler`). Browser flows use the Better Auth React client (`lib/auth-client.ts`); server components read sessions via `lib/auth/session.ts` (`getCurrentSession()`, React-`cache`-deduped per request).
+Prisma 6, single schema for all phases. Dev/test: SQLite (`prisma/dev.db`; tests get a fresh `prisma/test.db` via `db push` per run in `tests/global-setup.ts`). Production: PostgreSQL. Migrations live in `prisma/migrations/` — introduced non-destructively in Phase 3 by baselining the existing auth schema as `0_init` (`prisma migrate resolve --applied`, no reset, dev data preserved) and adding `20260822152727_phase3_core_models`.
 
-### Registration flow
+### Prisma models (Phase 3 additions)
 
-`/register` form → client zod validation (`registerSchema`: email format, password 8–128, confirmation match) → email normalized (trim + lowercase, `normalizeEmail`) → `authClient.signUp.email` POST → Better Auth validates server-side (email format, length, duplicate email → 4xx "USER_ALREADY_EXISTS"), hashes password with scrypt, creates `User` + `Account(credential)`, creates a `Session`, sets the session cookie → client redirects to `/dashboard`. Display name derived from the email local part. Authenticated visitors to `/register` are redirected to `/dashboard`.
+- **InboxAddress** — `id` (cuid), `userId`, `localPart`, `domain`, `isActive` (default true), timestamps. `@@unique([localPart, domain])` is the authoritative address-uniqueness constraint; `@@index([userId, isActive])`. A user may hold historical inactive addresses after a future rotation; exactly one active address is guaranteed by `lib/inbox-address.ts` (the only writer) + the Better Auth signup hook.
+- **Email** — persistence foundation for Phase 4/5: `id`, `userId`, `inboxAddressId`, `messageId` (provider id), `fromAddress`, `toAddress`, `subject`, `excerpt` (optional, size-limited, sanitized — raw bodies and attachments are never stored per the privacy decision), `receivedAt`, `status` (string; RECEIVED/PROCESSING/PROCESSED/FAILED/IGNORED), timestamps. `@@unique([inboxAddressId, messageId])` gives DB-level duplicate-webhook protection; `@@index([userId, receivedAt])`.
+- **Task** — `id`, `userId`, `emailId` (nullable), `title` (1–200), `description` (≤5000, nullable), `status` (TODO/IN_PROGRESS/COMPLETED/CANCELLED; default TODO), `priority` (LOW/MEDIUM/HIGH; default MEDIUM), `dueDate` (nullable DateTime, strict ISO 8601 input), timestamps. Indexes: `@@index([userId, status])`, `@@index([userId, createdAt])`.
 
-### Login flow
+### Relationships and cascade/delete behavior
 
-`/login` form → client validation → `authClient.signIn.email` → server verifies the scrypt hash → creates a session (opaque random token row in `Session`, 7-day expiry) and sets the httpOnly cookie. **Unknown email and wrong password return the identical 401** `{"message":"Invalid email or password","code":"INVALID_EMAIL_OR_PASSWORD"}` — verified equal by test. `?next=` redirect honored for same-origin paths only (rejects `//evil.com`). Authenticated visitors are redirected to `/dashboard`.
+- User 1—N InboxAddress / Email / Task; InboxAddress 1—N Email; Email 1—N Task (optional link).
+- Deleting a **user** cascades to their addresses, emails, and tasks (no orphans).
+- Deleting an **inbox address** cascades its emails; tasks survive with `emailId` nulled.
+- Deleting an **email** nulls `emailId` on referencing tasks (tasks always survive — an email is evidence, not the owner of work).
+- Deleting a **task** simply removes it (hard delete; no recycle bin in MVP). All three behaviors are covered by automated tests.
 
-### Logout flow
+### Inbox address generation
 
-Sign-out button (header + dashboard) → `authClient.signOut()` → the server **deletes the `Session` row** and clears the cookie → redirect to `/login`. Verified server-side: the old cookie no longer resolves a session.
+`lib/inbox-address.ts`: 20-character local part over a 32-char base32 alphabet using `crypto.randomInt` (~100 bits of entropy — unpredictable, never sequential). The DB unique constraint is authoritative; the service retries up to 5 attempts on `P2002`. `ensureInboxAddress(userId)` is idempotent (returns the existing active address). Addresses are created automatically on signup via Better Auth's `databaseHooks.user.create.after` (failure-tolerant: logged without sensitive data, lazily re-ensured by the dashboard). The domain comes from `INBOUND_EMAIL_DOMAIN` (default `in.localhost`; production boot refuses the default). Full address = `localPart@domain`, e.g. `otw3jp7atgov2sejjbcz@in.localhost` in dev.
 
-### Session architecture
+### Task CRUD architecture
 
-Opaque random tokens stored in the `Session` table; the cookie carries the token (`mailtask.session_token` over http, `__Secure-mailtask.session_token` with `HttpOnly; Secure` in production; `SameSite=Lax`; 7-day Max-Age). Server-side identity is resolved exclusively from the cookie via `auth.api.getSession` — request bodies, query parameters, and client state are never consulted (test-asserted: each user's cookie resolves only to their own identity; forged/tampered tokens yield null). Production cookies were verified to carry the `__Secure-` prefix + `Secure` flag.
+`lib/tasks/service.ts` is the single data-access layer: every function takes the authenticated `userId` (from the verified session — never client input) and scopes every query (`findFirst({ where: { id, userId } })`; updates/deletes use `updateMany`/`deleteMany` with `userId` in the WHERE clause so ownership is enforced atomically). Foreign or missing resources uniformly raise `NOT_FOUND` — including a foreign `emailId` at creation — so existence of another user's resources is never revealed. Listing is paginated (`page` ≥1, `pageSize` 1–100, default 20), ordered `createdAt desc, id desc` (deterministic), with count + findMany in one transaction. Payloads are serialized without `userId`.
 
-### Route protection
+### Authorization strategy
 
-- Public: `/`, `/login`, `/register`.
-- Protected: `/dashboard` — `proxy.ts` (Next 16's renamed middleware) matches `/dashboard/:path*` and redirects visitors **without a session cookie** (suffix-matching both cookie names) to `/login?next=/dashboard`; the page itself then performs the authoritative DB-backed session check and redirects stale-cookie visitors the same way. This two-layer design keeps the proxy edge-safe (no DB/crypto) while security decisions stay server-side.
+1. Route handler reads the session from the request itself: `getSessionFromRequest(request)` → Better Auth `auth.api.getSession` (cookie-verified, DB-backed). No session → 401.
+2. The session `user.id` flows into every service call; no `userId` from bodies, query params, or form fields is ever accepted.
+3. Ownership is re-checked in the query WHERE clause (defense in depth against TOCTOU).
+4. Cross-user access (read/update/delete/email-link) is explicitly tested at both service and HTTP levels → uniform 404.
 
-### Password hashing approach
+### API endpoints
 
-scrypt via Better Auth defaults (parameters managed by the library; no custom cryptography). Verification: hashing cost/params verified by successful logins; storage format `salt:hash` in `Account.password`; tests assert the plaintext never appears in the DB `User` row, any API response, or session payloads.
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `/api/tasks?page=&pageSize=&status=` | 200 paginated own tasks · 401 anonymous · 400 invalid params |
+| POST | `/api/tasks` | 201 created · validates title/description/priority/status/dueDate/emailId · 404 foreign emailId · 413 body > 64KB |
+| GET | `/api/tasks/[id]` | 200 own task · 404 missing/foreign/malformed id · 401 anonymous |
+| PATCH | `/api/tasks/[id]` | 200 updated (title/description/priority/status/dueDate only) · 400 invalid/empty · 404 foreign |
+| DELETE | `/api/tasks/[id]` | 204 · 404 foreign/missing |
 
-### Important technical decisions
+Error shape: `{ "error": { "code", "message" } }` with safe generic messages (`lib/api/http.ts`). Better Auth endpoints (`/api/auth/*`) and `GET /api/health` (live DB probe) unchanged from Phase 2.
 
-1. **Better Auth over next-auth** (stable vs beta; identical architecture role) — rationale above.
-2. **SQLite dev / PostgreSQL prod** with boot-time enforcement instead of requiring every developer to run Postgres.
-3. **`instrumentation.ts` fail-fast** — `next build` imports modules with NODE_ENV=production, so enforcement is skipped during `phase-production-build` and applied when the server actually boots; a misconfigured production server logs a descriptive ZodError at startup and serves 500s (verified).
-4. **proxy.ts instead of middleware.ts** — Next 16 deprecation; cookie-suffix matching to survive the `__Secure-` production prefix (a real redirect-loop bug caught during smoke testing).
-5. **Auth errors mapped centrally** (`lib/auth-errors.ts`) to a small set of safe messages.
+### Indexes (query-pattern driven)
 
-### Files created
-
-`prisma/schema.prisma`; `lib/db.ts`, `lib/auth.ts`, `lib/auth-client.ts`, `lib/auth/session.ts`, `lib/auth-errors.ts`, `lib/validation/auth.ts`; `app/api/auth/[...all]/route.ts`; `proxy.ts`; `instrumentation.ts`; `app/(auth)/login/page.tsx`, `app/(auth)/register/page.tsx`; `components/auth/{login-form,register-form,sign-out-button}.tsx`; `app/dashboard/page.tsx`; `tests/{auth,auth-validation,global-setup}.test.ts` + `tests/global-setup.ts`.
-
-### Files modified
-
-`lib/env.ts`; `app/api/health/route.ts`; `app/layout.tsx`; `components/site-header.tsx`; `app/page.tsx`; `vitest.config.ts`; `tests/env.test.ts`; `tests/health.test.ts`; `package.json`; `next.config.ts`; `.env.example`; `.gitignore`; the four project docs.
-
-### Database changes
-
-Auth-only models (SQLite dev/test; PostgreSQL in production from Phase 3): `User` (id, name, email unique, emailVerified, image, timestamps), `Session` (token unique, expiresAt, userId cascade), `Account` (unique [providerId, accountId], password hash, issuer), `Verification` (identifier index). **No task/inbox/email/AI/billing models** — those are Phase 3+.
-
-### API endpoints / server actions
-
-- `POST /api/auth/sign-up/email` — register (auto sign-in)
-- `POST /api/auth/sign-in/email` — login (generic 401 on failure)
-- `POST /api/auth/sign-out` — revoke current session
-- `GET /api/auth/get-session` — current session + user (null when anonymous)
-- (Plus Better Auth's remaining framework endpoints under `/api/auth/*`.)
-- Updated: `GET /api/health` — now includes a live `checks.database` probe (503 when unreachable).
-- No custom server actions; forms call the HTTP API via the typed browser client.
+`Task(userId, status)`, `Task(userId, createdAt)` — list/filter paths; `InboxAddress(localPart, domain)` unique — webhook recipient lookup; `InboxAddress(userId, isActive)` — active-address lookup; `Email(inboxAddressId, messageId)` unique — dedup; `Email(userId, receivedAt)` — user email history. No speculative indexes beyond these.
 
 ### Tests
 
-40 passing across 4 files (vitest, node env, isolated `prisma/test.db` recreated per run by `tests/global-setup.ts`):
-- `tests/auth.test.ts` (14) — real HTTP handler integration: valid registration (+ persistence, auto sign-in cookie), invalid email, short password, case/padding-insensitive duplicate rejection, scrypt-only storage, mixed-case→lowercase normalization, valid login + session, wrong password 401, identical error for unknown email vs wrong password, null session without/forged/tampered cookie, cookie-only identity resolution (no impersonation), no hash leakage in responses/sessions, server-side sign-out invalidation.
-- `tests/auth-validation.test.ts` (13) — shared zod schemas: email normalization, name derivation, register (format/length/mismatch) and login validation.
-- `tests/env.test.ts` (12) — defaults, production enforcement (each missing var individually), build-phase exemption.
-- `tests/health.test.ts` (1) — 200 with `checks.database: "ok"`.
+71 passing across 6 files. Phase 3 additions (31):
+- **Database (7):** user→inbox→email→task relations; per-inbox email dedup `P2002` (same messageId OK in another inbox); email deletion nulls link (task kept); inbox deletion cascades emails (tasks kept); user deletion cascades everything; plus migration success implicit in every test run (fresh `db push` from schema).
+- **Inbox address (6):** local-part format/entropy/uniqueness; idempotent single active address; distinct addresses per user; collision retry via injectable generator (asserts exactly 3 attempts); DB-level uniqueness `P2002`; automatic creation on signup through the real auth HTTP handler.
+- **Task service (7):** defaults; explicit fields; own-only listing newest-first; permitted-field update with ownership preserved; hard delete; IDOR read/update/delete → `TaskServiceError NOT_FOUND` with victim intact; cross-user email attach refused (nothing created).
+- **Task API (5):** anonymous 401; full CRUD via handlers; IDOR → 404 read/update/delete with victim intact; cross-user email link → 404; invalid input matrix (empty/whitespace/oversized title, oversized description, bad status/priority, non-ISO dueDate, empty PATCH body) → 400 `VALIDATION_ERROR`; malformed/traversal/oversized IDs → 404 with exactly the generic message.
+- **Validation (4):** schema-level acceptance/rejection incl. coercion and bounds.
+- **Pagination (2):** 25 seeded tasks → deterministic pages (newest-first, stable on repeat), status filter, bounded page size via API (pageSize=1000/page=0 → 400).
 
-Verification pipeline: `npm test` 40/40 · `npm run lint` clean · `npm run typecheck` (with `next typegen`) clean · `npm run build` clean · production + dev runtime smoke tests (detailed in PROJECT_PROGRESS.md).
+Plus 40 regression tests from Phases 1–2 (auth flows still green).
 
 ### Security considerations
 
-Passwords: scrypt hashes only, never logged/returned/serialized (test-asserted). Sessions: httpOnly, SameSite=Lax, Secure+`__Secure-` prefix in production, server-side revocation on sign-out. Identity: verified session cookie only — client-supplied userId never trusted. Enumeration: identical login errors; duplicate registration rejected without creating shadow accounts. CSRF: Better Auth origin verification on all state-changing endpoints. Configuration: no hardcoded secrets; production boot refuses dev defaults; `.env*` gitignored with documented `.env.example`. Errors: centralized safe messages; no stack traces or DB errors to clients; open-redirect-safe `?next` handling.
+IDOR: uniform 404, tested at both layers, no existence leak. Authorization: session-only identity, atomic scoped writes. Mass assignment: strict field whitelist (`userId`, `emailId`, timestamps never settable). Injection: Prisma parameterization + ID format validation. Oversized payloads: field caps + 64KB body guard + bounded pagination. Predictable addresses: 100-bit randomness. Information leakage: generic errors, `userId` omitted from payloads, logs contain no task/email content. Cascade safety: tested. Unbounded queries: pagination + `take` caps.
 
 ### Known issues
 
-- 3 high-severity npm audit advisories confined to the Prisma CLI dev-dependency chain (`deepmerge-ts` via `@prisma/config`); dev tooling only, deliberately not force-fixed this phase.
-- Node 20.18.3 below preferred engines for `eslint-visitor-keys` / `@noble/*` (warnings only).
-- Secure cookies don't replay over plain http in production mode (by design) — use `npm run dev` or https for local testing.
+- SQLite lacks DB-level enum enforcement for status/priority (application-side zod validation; columns stay TEXT in PostgreSQL — acceptable and documented).
+- Carried over: Prisma CLI dev-chain audit advisories (dev-only), Node 20.18 engine warnings, Secure-cookie-over-http-localhost note.
 
-### How to run / test authentication
+### How to run/test Phase 3
 
 ```bash
-npm install            # runs prisma generate
-npm run db:push        # create prisma/dev.db (SQLite, zero-config dev)
-npm run dev            # http://localhost:3000 — register, log in, /dashboard
-npm test               # 40 tests incl. auth integration suite
+npm install && npm run db:push   # SQLite dev DB (or: npx prisma migrate deploy)
+npm run dev                      # register → dashboard shows your inbox address → create/edit/delete tasks
+npm test                         # 71 tests incl. task/inbox suites
 ```
 
-Optional env (`.env.local`): `AUTH_SECRET` (32+ chars; required in production), `DATABASE_URL` (PostgreSQL in production). Production boot without them refuses to start.
+Production requires `DATABASE_URL` (PostgreSQL), `AUTH_SECRET`, `INBOUND_EMAIL_DOMAIN`.
 
 ### Next recommended step
 
-**Phase 3 — Database and Core Task System**: switch the Prisma provider to PostgreSQL, add InboxAddress generation, and build user-scoped task CRUD with authorization tests. Not started; awaits explicit instruction.
+**Phase 4 — Inbound Email Infrastructure**: signed webhook endpoint (`POST /api/webhooks/inbound-email`), recipient lookup by InboxAddress, idempotent intake using the `(inboxAddressId, messageId)` unique constraint. Not started; awaits explicit instruction.
 
-## Implemented foundation (Phase 1 actual)
+## Implemented foundation (Phases 1–2, recap)
 
-- **App shell:** root layout with metadata title template and Geist fonts; sticky responsive header (mobile hamburger menu); footer; landing page with hero, 4-step workflow, and development-status sections.
-- **API:** `GET /api/health` with uptime and checks (database probe added in Phase 2).
-- **Secure defaults:** `poweredByHeader: false`, `reactStrictMode: true`, security headers on all routes (X-Content-Type-Options, X-Frame-Options: DENY, Referrer-Policy, Permissions-Policy, Cross-Origin-Opener-Policy); `.env*` gitignored except `.env.example`.
-- **Error handling:** route-level `error.tsx`, root `global-error.tsx`, `not-found.tsx`.
-- **Tooling:** ESLint 9 (eslint-config-next), Prettier 3 + tailwind class sorting, vitest 3.2.7 with `@` alias; scripts for test/typecheck/lint/format/build/db.
+- **Phase 1:** responsive shell, landing page, error pages, security headers, `/api/health`, env validation, tooling (vitest/eslint/prettier).
+- **Phase 2:** Better Auth email+password flows (`/api/auth/*`), scrypt hashing, DB-backed httpOnly sessions (Secure + `__Secure-` in production), `/login`, `/register`, protected `/dashboard`, `proxy.ts` pre-check, `instrumentation.ts` fail-fast boot, generic auth errors.
 
-## Planned database structure (Phase 3+)
+## Planned database structure (Phase 4+ additions)
 
-- **User** — account/auth root. *(exists since Phase 2)*
-- **InboxAddress** — 1:1 with User; unique local part, rotatable, active flag.
-- **Email** — N:1 User; message-id hash (unique per user → dedup), sanitized metadata, truncated clean body, status (RECEIVED / PARSED / AI_FAILED / NO_TASKS / PROCESSED).
-- **Task** — N:1 User, N:1 Email; title, description, dueDate (nullable, never invented), priority, confidence, status (DRAFT / TODO / IN_PROGRESS / DONE / REJECTED).
-- **AIGeneration** — N:1 Email; model, prompt version, validated JSON output, token usage, status.
-- **Subscription** — 1:1 User; Stripe plan and state.
-- **Notification** — N:1 User; type, status, metadata (no content bodies).
+- **AIGeneration** (Phase 6) — N:1 Email; model, prompt version, validated JSON output, token usage, status.
+- **Subscription** (Phase 11) — 1:1 User; Stripe plan and state.
+- **Notification** (Phase 9) — N:1 User; type, status, metadata (no content bodies).
+- Task gains `DRAFT` status + confidence in Phase 6/7; Email gains parsed fields in Phase 5.
 
-## Planned API structure
+## Planned API structure (remaining)
 
-- `GET /api/health` *(implemented)*
-- Better Auth routes `/api/auth/*` *(implemented in Phase 2)*
-- Task CRUD + approval endpoints (session-scoped) — Phases 3, 7, 8
 - `POST /api/webhooks/inbound-email` — signature-verified, idempotent — Phase 4
-- `POST /api/webhooks/stripe` — signature-verified — Phase 11
-- `GET /api/cron/digest` — CRON_SECRET-protected — Phase 9
+- Task approval endpoints (session-scoped) — Phase 7
+- `POST /api/webhooks/stripe` — Phase 11 · `GET /api/cron/digest` — Phase 9
 
 ## Security considerations (project-wide)
 
-Implemented (Phases 1–2): env validation with production fail-fast enforcement, security headers on all routes, `poweredByHeader` disabled, auth as described above, safe error surfaces.
+Implemented (Phases 1–3): env validation with production fail-fast, security headers, auth as above, user-scoped task system with tested IDOR protection, safe error surfaces, bounded queries.
 
-Planned (per phase): webhook HMAC verification with constant-time compare and replay window (Phase 4); idempotency via DB unique constraints (Phase 4); rate limiting on auth, webhook, and API routes (Phase 10); zod input validation everywhere (Phase 3+); HTML sanitization at ingest and escaped-text-only rendering for XSS (Phase 5); prompt-injection defense (Phase 6); secrets only in platform env vault (Phase 12); every DB query scoped by `userId` (Phase 3+); unknown inbound addresses rejected without user enumeration (Phase 4).
+Planned: webhook HMAC verification with constant-time compare and replay window (Phase 4); rate limiting (Phase 10); HTML sanitization at ingest and escaped-text-only rendering (Phase 5); prompt-injection defense (Phase 6); secrets only in platform vault (Phase 12); unknown inbound addresses rejected without user enumeration (Phase 4).
 
 ## Privacy considerations
 
-- **Stored (future):** sanitized metadata + truncated clean body excerpt — needed for review UI and audit; raw email never stored (Phase 5).
-- **Retention:** raw bodies never persisted; excerpts retained while the account is active.
-- **Deletion:** account deletion cascades all User-owned records (Phase 10); drafts deletable individually.
-- **AI provider:** only the sanitized excerpt is sent; documented as a subprocessor (Phase 6).
-- **Logs:** IDs, statuses, and sizes only — never subjects, bodies, or addresses. (Auth logs today contain no credentials or session tokens.)
+Stored today: user accounts (auth), inbox addresses (random tokens), email metadata + optional sanitized excerpt (structure only — no rows exist until Phase 4), tasks (user-authored or future AI drafts). Raw email bodies and attachments are never stored. Logs contain no email/task content. Account deletion cascades everything the user owns. Future phases: excerpt retention policy + user-triggered deletion (Phase 10), AI provider handling (Phase 6).
 
 ## Testing strategy
 
-Current: vitest with `@` alias — 40 tests across env validation, shared auth input schemas, HTTP-level auth integration (real Better Auth handler + isolated SQLite test DB recreated per run), and the health endpoint. Verification pipeline: `npm test`, `npm run lint`, `npm run typecheck`, `npm run build`, plus runtime smoke tests of the production and dev servers (register/login/logout/redirects/health).
+Current: 71 vitest tests — env validation (13), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (production + dev servers).
 
-Planned: unit tests for parsers, AI extraction (mocked provider), dedup, and the task state machine; integration tests for webhook signature verification and authorization boundaries; mocked Stripe webhook tests; final end-to-end verification with a real forwarded email in Phase 12.
+Planned: webhook signature/dedup tests (Phase 4), parser unit tests incl. malicious HTML (Phase 5), AI mock tests (Phase 6), approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-email verification (Phase 12).
 
 ## Known risks
 
 1. Inbound email provider not yet chosen — mitigated by provider-agnostic design (decision in Phase 4).
-2. AI extraction quality varies by email style — mitigated by confidence scores, human-in-the-loop drafts, and prompt versioning in AIGeneration.
-3. Quote/signature removal is heuristic and imperfect — acceptable for MVP; user can edit drafts.
-4. Vercel serverless timeouts vs. long webhook processing — processing kept short; AI failures enter a retryable state.
-5. Toolchain: Node 20.18 below preferred engines for some transitive deps; `vitest` pinned to 3.2.7 (4.x failed on this runtime); Prisma CLI dev-chain audit advisories — none affect the shipped runtime.
-6. Dev SQLite → production PostgreSQL switch happens in Phase 3; auth schema is provider-portable, migration is a `db push`/`migrate` on first PostgreSQL deploy (no production data exists yet).
+2. AI extraction quality varies — mitigated by confidence scores + human-in-the-loop (Phase 6/7).
+3. Quote/signature removal is heuristic — user can edit drafts (Phase 5/7).
+4. Serverless timeouts vs. webhook processing — processing kept short; retryable failure states.
+5. Toolchain: Node 20.18 below preferred engines for some transitive deps; vitest pinned 3.2.7; Prisma CLI dev-chain audit advisories — none affect the shipped runtime.
+6. Dev SQLite → production PostgreSQL first deploy: `prisma migrate deploy` against an empty PostgreSQL database applies `0_init` + `phase3_core_models` cleanly (no production data exists yet).
