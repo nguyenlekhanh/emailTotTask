@@ -1,12 +1,12 @@
 # MailTask AI — Project Result
 
-> **Phases 1–6 of 12 (Foundation, Authentication, Database & Core Task System, Inbound Email Infrastructure, Email Parsing & Normalization, AI Task Extraction) are implemented and fully verified. Phases 7–12 have not started; sections describing them remain the approved plan.**
+> **Phases 1–7 of 12 (Foundation, Authentication, Database & Core Task System, Inbound Email Infrastructure, Email Parsing & Normalization, AI Task Extraction, Task Review & Approval) are implemented and fully verified. Phases 8–12 have not started; sections describing them remain the approved plan.**
 
 ## Summary
 
-MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails arrive via a signed provider webhook (Phase 4 ✅), are parsed and cleaned (Phase 5 ✅), run through AI extraction (Phase 6 ✅), and become final tasks after user review/edit/approval (Phase 7, planned).
+MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails arrive via a signed provider webhook (Phase 4 ✅), are parsed and cleaned (Phase 5 ✅), run through AI extraction (Phase 6 ✅), and become final tasks after user review/edit/approval (Phase 7 ✅).
 
-Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), the database + core task system (Phase 3), the inbound email webhook (Phase 4), email parsing/normalization (Phase 5), and AI task extraction (Phase 6) — a signed delivery now flows through the complete pipeline to validated `DRAFT` tasks with a full audit trail, with classified retryable failure states at every step. 152 tests, lint, typecheck, and production build all pass.
+Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), the database + core task system (Phase 3), the inbound email webhook (Phase 4), email parsing/normalization (Phase 5), AI task extraction (Phase 6), and the complete review/approval workflow (Phase 7) — a signed delivery now flows through the full pipeline to validated DRAFT tasks that users review, edit, approve (→ TODO), or reject (→ REJECTED) through a server-enforced, concurrency-safe state machine. 171 tests, lint, typecheck, and production build all pass.
 
 ## Architecture decisions
 
@@ -29,7 +29,7 @@ Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (
 | 4 | Inbound Email Infrastructure | **COMPLETED** | Signed webhook, recipient validation, dedup, idempotent intake |
 | 5 | Email Parsing and Normalization | **COMPLETED** | HTML→text sanitization, quote/signature removal, size-bounded clean body |
 | 6 | AI Task Extraction | **COMPLETED** | Strict-JSON extraction, validation/repair, DRAFT tasks, audit, injection defense |
-| 7 | Task Review and Approval | NOT_STARTED | Review UI, edit, approve/reject, idempotent state machine |
+| 7 | Task Review and Approval | **COMPLETED** | Review UI, edit, approve/reject, idempotent concurrency-safe state machine |
 | 8 | Dashboard and Task Management | NOT_STARTED | Filters, sorting, search, overdue view, inbox settings |
 | 9 | Notifications | NOT_STARTED | Drafts-ready email, daily digest cron, notification log |
 | 10 | Security and Reliability Hardening | NOT_STARTED | Rate limits, CSP, logging policy, data deletion, monitoring |
@@ -317,6 +317,78 @@ API key server-side only + production boot enforcement; email content framed as 
 
 
 
+## Phase 7 result — Task Review and Approval
+
+### State machine behavior
+
+Server/database-enforced transitions in `lib/tasks/approval.ts`:
+
+| Operation | Transition | Concurrent/duplicate behavior |
+|---|---|---|
+| approve | `DRAFT → TODO` | second approve → `{result:"already_approved"}` (idempotent 200); reject-after/approve-after-reject → 409 `INVALID_STATE` |
+| reject | `DRAFT → REJECTED` | second reject → `{result:"already_rejected"}` (idempotent 200) |
+| edit | `DRAFT → DRAFT` | title/description/priority/dueDate only; never changes status; after approval → 409 |
+| approve-all | `DRAFT → TODO` ×N | scoped by userId (+ optional emailId); returns count; foreign email ids match 0 |
+
+Every transition is an atomic `updateMany` with `{ id, userId, status: "DRAFT" }` in the WHERE clause — exactly one concurrent request transitions the row; losers re-read the state and resolve idempotently or with 409. UI state is never authoritative. Editing can never touch ownership, `emailId`, `confidence`, or the `AIGeneration` audit trail (tests assert these survive approve/reject/edit).
+
+### Review bypass protection
+
+The pre-existing manual `PATCH /api/tasks/[id]` (and `updateTask`) could previously set any user status on a DRAFT, bypassing review. Fixed: manual updates now carry `status IN (USER_TASK_STATUSES)` in the atomic WHERE clause and return 409 with "Task is a draft — approve, reject, or edit it via the review endpoints." Manual creation with status DRAFT was already impossible via the `USER_TASK_STATUSES` enum.
+
+### API / server-action changes
+
+All session-authenticated (401 anonymous), scoped to the verified session user:
+
+| Method | Path | Behavior |
+|---|---|---|
+| GET | `/api/tasks/drafts` | Review queue: DRAFT tasks (≤100, newest first) with source email subject/sender/excerpt/receivedAt |
+| PATCH | `/api/tasks/drafts/[id]` | Edit draft fields (zod-validated; 400 empty body); 404 foreign/unknown; 409 non-draft |
+| POST | `/api/tasks/drafts/[id]/approve` | `{result:"approved"\|"already_approved"}`; 404; 409 conflicts |
+| POST | `/api/tasks/drafts/[id]/reject` | `{result:"rejected"\|"already_rejected"}`; 404; 409 conflicts |
+| POST | `/api/tasks/drafts/approve-all` | `{approved:N}` — caller's drafts, optional `emailId` scope |
+
+`TaskServiceError` codes: `NOT_FOUND` (404) | `INVALID_STATE` (409, via new `conflict()` helper).
+
+### Review UI
+
+`/dashboard/reviews` (protected by proxy + page session checks): drafts grouped by source email with subject/sender/date/excerpt; per-draft confidence badge (`AI · n%`, destructive styling at ≤ `LOW_CONFIDENCE_THRESHOLD` 50), priority badge, due date; inline edit (title/description/priority/dueDate); Approve / Reject buttons; Approve-all per email group. The dashboard shows an "N AI drafts waiting for your review" banner linking to the page. Normal task listings exclude DRAFT and REJECTED.
+
+### Database changes
+
+None — `REJECTED` is a new application-level value on the existing string `status` column (validated by the shared TS enums + zod). No migration.
+
+### Files
+
+Created: `lib/tasks/approval.ts`; `app/api/tasks/drafts/route.ts`, `app/api/tasks/drafts/[id]/route.ts`, `app/api/tasks/drafts/[id]/approve/route.ts`, `app/api/tasks/drafts/[id]/reject/route.ts`, `app/api/tasks/drafts/approve-all/route.ts`; `app/dashboard/reviews/page.tsx`; `components/review/draft-review-list.tsx`; `tests/approval.test.ts`.
+Modified: `lib/tasks/types.ts`, `lib/tasks/service.ts`, `lib/validation/task.ts`, `lib/api/http.ts`, `app/api/tasks/route.ts`, `app/api/tasks/[id]/route.ts`, `app/dashboard/page.tsx`, docs.
+
+### Tests
+
+19 new (171 total, all passing):
+- **State machine (7):** approve preserves ownership/email/confidence; double-approve idempotent ×3; reject + double-reject idempotent; conflicting transitions (approve-REJECTED, reject-TODO, approve manual-status) → 409; draft edit preserves audit fields and status; edit-after-approval refused; edit-then-approve.
+- **Concurrency (3):** two parallel approves → one `approved` + one `already_approved`, single TODO row; parallel rejects likewise; parallel approve+reject → exactly one winner, loser `INVALID_STATE`, stored state always equals the winner.
+- **Authorization (2):** cross-user approve/reject/edit/list/count → NOT_FOUND / empty / 0 with victim intact; approve-all ownership + email scoping (foreign email → 0, bulk never touches another user's drafts).
+- **Bypass protection (3):** manual API PATCH on draft with `{status:"TODO"}` → 409 and draft unchanged; service-level refusal for DRAFT and REJECTED; listings exclude both.
+- **Listing (1):** own drafts only, newest first, email info attached.
+- **API (3):** 401 on all five endpoints; full flow (list → edit → 400 empty edit → approve → already_approved → reject-approved 409 → approve-all → queue empty → tasks TODO → reject flow idempotent → rejected excluded); cross-user 404s with hijack attempt leaving title intact.
+
+Plus 152 regression tests from Phases 1–6.
+
+### Authorization / security verification
+
+Identity from the verified session only; every query scoped by `userId`; foreign resources uniformly 404 (no existence leak); atomic WHERE-clause status guards make races and bypasses impossible at the database level; validation unchanged (draft edits use the same bounded field schemas); AI audit data immutable through review.
+
+### Known issues
+
+Rejected tasks have no history view (Phase 8); reviews page caps at 100 newest drafts; manual status transitions between user statuses remain free-form (by design for the Phase 8 dashboard). Carried over: provider bridge (Phase 12), Prisma CLI advisories (dev-only), Node engine warnings, SQLite enum note, AI sweep backoff (Phase 9).
+
+### How to run/test Phase 7
+
+`npm test` covers the full matrix. Manual: deliver a signed actionable email (or seed a DRAFT), open `/dashboard` → banner → `/dashboard/reviews` → edit/approve/reject; re-click approve to see the idempotent response.
+
+
+
 ## Implemented foundation (Phases 1–2, recap)
 
 - **Phase 1:** responsive shell, landing page, error pages, security headers, `/api/health`, env validation, tooling (vitest/eslint/prettier).
@@ -347,9 +419,9 @@ Stored today: user accounts (auth), inbox addresses (random tokens), email metad
 
 ## Testing strategy
 
-Current: 152 vitest tests — env validation (16), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), inbound webhook signature + integration (22), email parsing/normalization (29), AI extraction (schema/prompt/engine/drafts/sweep + mocked webhook e2e, 28), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (live pipeline incl. graceful AI-unconfigured degradation).
+Current: 171 vitest tests — env validation (16), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), inbound webhook signature + integration (22), email parsing/normalization (29), AI extraction (28), review/approval state machine + concurrency + IDOR + API (19), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (live pipeline, review flow, graceful AI-unconfigured degradation).
 
-Planned: approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-model verification (Phase 12).
+Planned: dashboard filtering/search tests (Phase 8), Stripe mocks (Phase 11), end-to-end real-model verification (Phase 12).
 
 ## Known risks
 

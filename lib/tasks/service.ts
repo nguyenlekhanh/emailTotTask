@@ -1,5 +1,6 @@
 import type { Task } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { USER_TASK_STATUSES } from "@/lib/tasks/types";
 import type {
   CreateTaskInput,
   ListTasksInput,
@@ -27,8 +28,14 @@ export type TaskPayload = {
 };
 
 export class TaskServiceError extends Error {
-  constructor(public readonly code: "NOT_FOUND") {
-    super("Resource not found.");
+  constructor(
+    public readonly code: "NOT_FOUND" | "INVALID_STATE",
+    message?: string,
+  ) {
+    super(
+      message ??
+        (code === "NOT_FOUND" ? "Resource not found." : "Invalid state."),
+    );
     this.name = "TaskServiceError";
   }
 }
@@ -81,11 +88,12 @@ export async function createTask(
 }
 
 export async function listTasks(userId: string, query: ListTasksInput) {
-  // DRAFT tasks (AI-generated, awaiting review) are excluded from normal
-  // listings unless explicitly requested — the review UI queries them.
+  // DRAFT (AI-generated, awaiting review) and REJECTED tasks are excluded
+  // from normal listings unless explicitly requested — the review UI queries
+  // drafts via lib/tasks/approval.ts.
   const where = {
     userId,
-    status: query.status ?? { not: "DRAFT" },
+    status: query.status ?? { notIn: ["DRAFT", "REJECTED"] },
   };
 
   // Deterministic ordering: newest first, id as a stable tiebreaker.
@@ -138,12 +146,30 @@ export async function updateTask(
   }
 
   // updateMany scopes the WHERE clause by userId atomically: a foreign task
-  // matches zero rows and is reported as NOT_FOUND.
+  // matches zero rows and is reported as NOT_FOUND. Only manually-managed
+  // statuses may be updated here — DRAFT and REJECTED tasks are refused so
+  // the review workflow (lib/tasks/approval.ts) cannot be bypassed.
   const result = await prisma.task.updateMany({
-    where: { id, userId },
+    where: { id, userId, status: { in: [...USER_TASK_STATUSES] } },
     data,
   });
-  if (result.count === 0) throw new TaskServiceError("NOT_FOUND");
+  if (result.count === 0) {
+    const task = await prisma.task.findFirst({
+      where: { id, userId },
+      select: { status: true },
+    });
+    if (!task) throw new TaskServiceError("NOT_FOUND");
+    if (task.status === "DRAFT") {
+      throw new TaskServiceError(
+        "INVALID_STATE",
+        "Task is a draft — approve, reject, or edit it via the review endpoints.",
+      );
+    }
+    throw new TaskServiceError(
+      "INVALID_STATE",
+      "Task cannot be updated in its current state.",
+    );
+  }
 
   return getTask(userId, id);
 }

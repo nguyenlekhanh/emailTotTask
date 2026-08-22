@@ -19,6 +19,10 @@ export const unauthorized = () =>
 export const notFound = () =>
   jsonError(404, "NOT_FOUND", "Resource not found.");
 
+/** 409 for invalid state transitions (e.g. acting on a non-draft task). */
+export const conflict = (message: string) =>
+  jsonError(409, "INVALID_STATE", message);
+
 export const payloadTooLarge = () =>
   jsonError(413, "PAYLOAD_TOO_LARGE", "Request body is too large.");
 

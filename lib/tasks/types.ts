@@ -9,7 +9,9 @@
  * All task statuses (database values).
  * `DRAFT` tasks are AI-generated (Phase 6) and awaiting user review — they
  * are created exclusively by the draft pipeline and become `TODO` on
- * approval (Phase 7). Manual task APIs only accept USER_TASK_STATUSES.
+ * approval (Phase 7) or `REJECTED` on rejection. Both transitions are
+ * server-enforced in lib/tasks/approval.ts; manual task APIs only accept
+ * USER_TASK_STATUSES, so drafts can never bypass review.
  */
 export const TASK_STATUSES = [
   "DRAFT",
@@ -17,6 +19,7 @@ export const TASK_STATUSES = [
   "IN_PROGRESS",
   "COMPLETED",
   "CANCELLED",
+  "REJECTED",
 ] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
@@ -28,6 +31,10 @@ export const USER_TASK_STATUSES = [
   "CANCELLED",
 ] as const;
 export type UserTaskStatus = (typeof USER_TASK_STATUSES)[number];
+
+/** Statuses set exclusively by the review workflow (Phase 7). */
+export const SYSTEM_TASK_STATUSES = ["DRAFT", "REJECTED"] as const;
+export type SystemTaskStatus = (typeof SYSTEM_TASK_STATUSES)[number];
 
 export const TASK_PRIORITIES = ["LOW", "MEDIUM", "HIGH"] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];

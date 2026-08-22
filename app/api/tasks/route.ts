@@ -1,6 +1,7 @@
 import { getSessionFromRequest } from "@/lib/auth/session";
 import {
   hasOversizedBody,
+  conflict,
   internalError,
   notFound,
   payloadTooLarge,
@@ -43,7 +44,9 @@ export async function POST(request: Request) {
     const task = await createTask(session.user.id, parsed.data);
     return Response.json(task, { status: 201 });
   } catch (error) {
-    if (error instanceof TaskServiceError) return notFound();
+    if (error instanceof TaskServiceError) {
+      return error.code === "NOT_FOUND" ? notFound() : conflict(error.message);
+    }
     console.error("[api/tasks] POST failed:", {
       message: error instanceof Error ? error.message : "unknown",
     });

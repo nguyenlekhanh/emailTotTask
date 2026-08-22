@@ -26,7 +26,7 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - **Testing:** Vitest · **Formatting:** Prettier · **Linting:** ESLint 9
 - **Deployment:** Vercel + managed PostgreSQL (Phase 12)
 
-## What Works Today (Phases 1–6)
+## What Works Today (Phases 1–7)
 
 **Authentication (Phase 2):** register/login/logout with email + password (8+ chars); sessions are opaque DB-backed tokens in httpOnly `SameSite=Lax` cookies (`Secure` + `__Secure-` prefix in production); `/dashboard` is protected; generic login errors (no account enumeration).
 
@@ -57,6 +57,12 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - Valid extractions create **DRAFT tasks** (status `DRAFT`, confidence and preserved references stored) and an `AIGeneration` audit row (model, prompt version, attempts, bounded output). Nothing is ever auto-approved — drafts await review (Phase 7) and are hidden from normal task lists.
 - Duplicate deliveries and concurrent processing can never double-draft: an atomic status claim (`PARSED/AI_FAILED → PROCESSING`) guarantees exactly-once drafting.
 
+**Task review and approval (Phase 7):**
+
+- AI drafts stay `DRAFT` until you act on them at `/dashboard/reviews`: drafts grouped by source email (subject, sender, excerpt), confidence badges (`AI · n%`), inline editing (title/description/priority/due date), Approve / Reject / Approve-all per email. The dashboard links to the queue with a pending-review banner.
+- Server-enforced state machine: `DRAFT → TODO` (approve), `DRAFT → REJECTED` (reject) — transitions are atomic database updates, so double approvals and concurrent approve/reject races resolve safely (idempotent no-op for the same action, 409 for the opposite).
+- Review cannot be bypassed: manual task updates refuse DRAFT/REJECTED tasks (409); drafts never appear in normal task lists; ownership, email link, and AI confidence/confidence-audit survive every transition. Cross-user access returns 404.
+
 ## Task API
 
 | Method | Path | Purpose |
@@ -66,6 +72,7 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 | `GET` | `/api/tasks/[id]` | Retrieve one of your tasks |
 | `PATCH` | `/api/tasks/[id]` | Update title/description/priority/status/dueDate |
 | `DELETE` | `/api/tasks/[id]` | Delete |
+| `GET/PATCH/POST` | `/api/tasks/drafts*` | Review queue: list drafts, edit draft, approve, reject, approve-all |
 
 All endpoints require the session cookie (401 otherwise), validate input server-side (400), return 404 for missing **or foreign** resources, and reject bodies over 64KB (413).
 
@@ -81,7 +88,7 @@ Single Next.js application (no microservices) with:
 
 ## Development Status
 
-**Phases 1–6 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 7–12 have not started.
+**Phases 1–7 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 8–12 have not started.
 
 | Phase | Name | Status |
 |---|---|---|
@@ -91,7 +98,7 @@ Single Next.js application (no microservices) with:
 | 4 | Inbound Email Infrastructure | **COMPLETED** |
 | 5 | Email Parsing and Normalization | **COMPLETED** |
 | 6 | AI Task Extraction | **COMPLETED** |
-| 7 | Task Review and Approval | NOT_STARTED |
+| 7 | Task Review and Approval | **COMPLETED** |
 | 8 | Dashboard and Task Management | NOT_STARTED |
 | 9 | Notifications | NOT_STARTED |
 | 10 | Security and Reliability Hardening | NOT_STARTED |
@@ -127,7 +134,7 @@ Useful scripts:
 |---|---|
 | `npm run dev` | Development server |
 | `npm run build` / `npm start` | Production build / serve |
-| `npm test` | Run the vitest suite (152 tests) |
+| `npm test` | Run the vitest suite (171 tests) |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Route typegen + TypeScript check |
 | `npm run db:push` | Apply the Prisma schema to the database |
@@ -135,7 +142,7 @@ Useful scripts:
 
 ### Testing
 
-`npm test` covers: environment validation, auth input schemas, HTTP-level auth integration (registration, login, sessions, logout, no-enumeration), inbox address generation/uniqueness/collision-retry/signup-hook, task database relationships + cascade behavior + dedup constraint, task service and API CRUD, cross-user access (IDOR) rejection at both layers, input validation, deterministic bounded pagination, the inbound webhook (signature verification incl. replay/tamper rejection, idempotent duplicates, recipient validation, payload/size guards), and email parsing/normalization (malicious HTML neutralization, entity decoding, quote/signature removal, size caps, inline webhook parsing with raw-body clearing). Manual task flow: register → dashboard (shows your inbox address) → create/edit/complete/delete tasks.
+`npm test` covers: environment validation, auth input schemas, HTTP-level auth integration (registration, login, sessions, logout, no-enumeration), inbox address generation/uniqueness/collision-retry/signup-hook, task database relationships + cascade behavior + dedup constraint, task service and API CRUD, cross-user access (IDOR) rejection at both layers, input validation, deterministic bounded pagination, the inbound webhook (signature verification incl. replay/tamper rejection, idempotent duplicates, recipient validation, payload/size guards), email parsing/normalization (malicious HTML neutralization, entity decoding, quote/signature removal, size caps, inline webhook parsing with raw-body clearing), AI extraction (strict output validation, prompt-injection defenses, repair/timeout/provider failure handling, exactly-once drafting), and the review/approval workflow (state machine, idempotent double approve/reject, concurrent approve-vs-reject races, bypass protection, IDOR). Manual task flow: register → dashboard (shows your inbox address) → create/edit/complete/delete tasks; review flow: forward an email → `/dashboard/reviews` → edit/approve/reject.
 
 ## How the Project Is Being Developed
 

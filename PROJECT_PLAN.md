@@ -1,6 +1,6 @@
 # MailTask AI — Implementation Plan
 
-> Status: IN PROGRESS — Phases 1–6 COMPLETED (2026-08-22). Phases 7–12 NOT_STARTED.
+> Status: IN PROGRESS — Phases 1–7 COMPLETED (2026-08-22). Phases 8–12 NOT_STARTED.
 
 ## Overview
 
@@ -162,7 +162,7 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
   - **Tests:** 30 new across 2 files — schema validation matrix; prompt-injection defense (body never in system message, delimited as data, injection payload preserved inside delimiters, CURRENT_DATE present); extraction engine (valid/fenced JSON, repair retry incl. schema-violation recovery, double-failure → invalid_output, timeout classification, provider errors, empty replies, zero tasks, unconfigured via fresh module import); draft service (drafts+audit, NO_TASKS, AI_FAILED+audit, skip-guards for claimed/finished/missing, AI_FAILED retry without duplication, low-confidence stays DRAFT, drafts excluded from listings, sweep); webhook e2e with mocked extractor (drafts inline from parsed cleanBody, NO_TASKS, delivery acknowledged on extraction failure). 152 total, all passing.
 
 ### Phase 7 — Task Review and Approval
-- **Status:** NOT_STARTED
+- **Status:** COMPLETED (2026-08-22)
 - **Objective:** Review/edit/approve/reject AI drafts.
 - **Features:** Draft review UI (list of drafts per email), edit before approval, approve → status `TODO`, reject, approve-all; idempotent approval (second approve on approved task = no-op success); show confidence + source email excerpt.
 - **Files:** `app/(app)/reviews/*`, `lib/tasks/approval.ts`.
@@ -170,6 +170,14 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
 - **Tests:** approval state machine tests; double-approve idempotency test; edit-then-approve test.
 - **Security:** all operations scoped to session user; optimistic concurrency or state check on transitions.
 - **Completion criteria:** full review → edit → approve flow works; state machine enforced.
+- **As implemented:**
+  - **State machine** (`lib/tasks/approval.ts`): `DRAFT → TODO` (approve), `DRAFT → REJECTED` (reject), `DRAFT → DRAFT` (edit title/description/priority/dueDate only). Every transition is an atomic `updateMany` with the current status in the WHERE clause, scoped by the session user id — exactly one concurrent request wins; losers resolve idempotently (re-approve → `already_approved`, re-reject → `already_rejected`) or with `INVALID_STATE` (409) when the opposite operation already applied. Ownership, `emailId`, and the AI `confidence` are never modifiable in review; the `AIGeneration` audit trail is untouched.
+  - **Review bypass closed:** the pre-existing manual `PATCH /api/tasks/[id]` could previously set any user status on a DRAFT — it now refuses DRAFT and REJECTED tasks (409, directing to the review endpoints), enforced in the WHERE clause of the atomic update. Manual creation with status DRAFT was already impossible (`USER_TASK_STATUSES`).
+  - **API** (all session-scoped): `GET /api/tasks/drafts` (queue with source-email subject/sender/excerpt/date), `PATCH /api/tasks/drafts/[id]` (edit), `POST /api/tasks/drafts/[id]/approve`, `POST /api/tasks/drafts/[id]/reject`, `POST /api/tasks/drafts/approve-all` (optionally scoped by `emailId`; foreign email ids simply match 0 of the caller's drafts). `TaskServiceError` gained `INVALID_STATE` → 409 `conflict` mapping.
+  - **UI:** `/dashboard/reviews` — drafts grouped by source email (subject, sender, date, excerpt), confidence badges (`AI · n%`, destructive at ≤ 50), inline edit (title/description/priority/dueDate), Approve / Reject / Approve-all per email; the dashboard shows an "N AI drafts waiting for review" banner linking to it. Anonymous access to `/dashboard/reviews` redirects via the existing proxy + page checks.
+  - **Listings:** normal task listings now exclude both DRAFT and REJECTED; approved tasks appear as TODO with confidence preserved.
+  - **DB:** no migration — `REJECTED` is a new app-level value on the existing string status column.
+  - **Tests:** 19 new — state machine (approve/reject/edit preserving audit values, double-approve and double-reject idempotency, conflicting transitions 409, edit-then-approve, edit-after-approval refused); concurrency (two parallel approves/rejects → one transition + idempotent loser; parallel approve+reject → exactly one winner, stored state always matches the winner); IDOR (cross-user approve/reject/edit/list/approve-all → NOT_FOUND/0, victim intact); bypass guard (manual PATCH on draft → 409 via API and service); listings; full API flow; auth on every endpoint. 171 total, all passing.
 
 ### Phase 8 — Dashboard and Task Management
 - **Status:** NOT_STARTED

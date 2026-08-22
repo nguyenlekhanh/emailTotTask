@@ -1,5 +1,68 @@
 # MailTask AI — Progress Log
 
+## Phase 7 Implementation Entry (2026-08-22)
+
+- **Current phase:** Phase 7 — Task Review and Approval
+- **Phase status:** COMPLETED
+- **Project state:** Complete review workflow live: AI drafts stay DRAFT until the authenticated owner approves (→ TODO), rejects (→ REJECTED), or edits them, via server-enforced atomic state transitions and a review UI at `/dashboard/reviews`. **Phase 8 has NOT started** — no advanced dashboard filtering/search/sort exists.
+
+### Completed features
+
+- `lib/tasks/approval.ts` — draft state machine: `DRAFT→TODO` (approve), `DRAFT→REJECTED` (reject), draft-only editing (title/description/priority/dueDate). Every transition is an atomic `updateMany` with status + userId in the WHERE clause: one concurrent winner, idempotent losers (`already_approved` / `already_rejected`), opposite-operation losers get `INVALID_STATE` (409). Ownership, emailId, and AI confidence are never writable; AIGeneration audit untouched.
+- Review bypass closed: manual `PATCH /api/tasks/[id]` (and `updateTask` service) now refuse DRAFT/REJECTED tasks (409) — the earlier possibility of setting a user status on a draft directly is eliminated at the query level.
+- Draft-scoped API (all session-authenticated, 401 anonymous): `GET /api/tasks/drafts` (queue + source email info), `PATCH /api/tasks/drafts/[id]`, `POST /api/tasks/drafts/[id]/approve`, `POST /api/tasks/drafts/[id]/reject`, `POST /api/tasks/drafts/approve-all` (optional `emailId` scope; foreign ids match 0).
+- Review UI `/dashboard/reviews`: drafts grouped by source email (subject/sender/date/excerpt), `AI · n%` confidence badges (destructive ≤ 50), inline editing, Approve/Reject/Approve-all. Dashboard shows an "N AI drafts waiting for review" banner. Normal listings exclude DRAFT and REJECTED.
+- `TaskServiceError` gained `INVALID_STATE`; `conflict()` (409) response helper.
+
+### Incomplete features / deferrals
+
+- Rejected-task history view → Phase 8 dashboard. Confidence badge on approved tasks in the main list → Phase 8 polish. Rate limiting → Phase 10.
+
+### Files created
+
+- `lib/tasks/approval.ts`
+- `app/api/tasks/drafts/route.ts`, `app/api/tasks/drafts/[id]/route.ts`, `app/api/tasks/drafts/[id]/approve/route.ts`, `app/api/tasks/drafts/[id]/reject/route.ts`, `app/api/tasks/drafts/approve-all/route.ts`
+- `app/dashboard/reviews/page.tsx`, `components/review/draft-review-list.tsx`
+- `tests/approval.test.ts`
+
+### Files modified
+
+- `lib/tasks/types.ts` (REJECTED, SYSTEM_TASK_STATUSES), `lib/tasks/service.ts` (error codes, draft guard, listings), `lib/validation/task.ts` (draftEditSchema, approveAllSchema), `lib/api/http.ts` (conflict), `app/api/tasks/route.ts` + `app/api/tasks/[id]/route.ts` (404/409 mapping), `app/dashboard/page.tsx` (pending-review banner), `PROJECT_PLAN.md`, `PROJECT_PROGRESS.md`, `PROJECT_RESULT.md`, `README.md`
+
+### Database changes
+
+- None (no migration): `REJECTED` is a new app-level value on the existing string `status` column.
+
+### API changes
+
+- New draft review endpoints (see above). `PATCH /api/tasks/[id]` behavior tightened: DRAFT/REJECTED → 409 `INVALID_STATE` (was: modifiable).
+
+### Tests performed and results
+
+| Check | Command | Result |
+|---|---|---|
+| Full test suite | `npm test` | **PASS — 11 files, 171/171 tests** (19 new approval tests; 152 regression) |
+| Lint | `npm run lint` | **PASS — 0 errors, 0 warnings** |
+| Type checking | `npm run typecheck` | **PASS** (includes `next typegen`) |
+| Production build | `npm run build` | **PASS** — all 5 new draft routes + `/dashboard/reviews` registered |
+| Runtime smoke (live dev server) | curl + DB seed | **PASS** — drafts list (2, newest first, confidence, email info); edit 200; approve `{"result":"approved"}` then re-approve `{"result":"already_approved"}`; reject-after-approve 409; approve-all `{"approved":1}`; dashboard banner + link present; `/dashboard/reviews` renders draft; anonymous → 307 `/login?next=/dashboard/reviews`; cross-user approve → 404 with victim intact |
+
+### Security / concurrency verification
+
+- **IDOR:** cross-user approve/reject/edit/list/approve-all all tested at service and API level → NOT_FOUND (or 0 approved) with the victim's draft untouched.
+- **Draft-only transitions:** approve/reject operate only on DRAFT (WHERE-enforced); conflicting or post-terminal transitions → 409; editing never changes status; manual APIs cannot touch DRAFT/REJECTED tasks — review cannot be bypassed (tested).
+- **Races:** parallel double-approve and double-reject → exactly one transition, both callers succeed idempotently; parallel approve+reject → exactly one winner, stored state always equals the winner's outcome (tested).
+- **Audit preservation:** approve/reject/edit never modify confidence, emailId, userId, or AIGeneration rows (tested).
+- **Arbitrary transitions:** manual status updates remain limited to USER_TASK_STATUSES; DRAFT→anything requires the review endpoints.
+
+### Known issues
+
+- Rejected tasks are excluded from listings with no history view yet (Phase 8). The reviews page caps at the 100 newest drafts. Carried over: provider bridge (Phase 12), Prisma CLI advisories (dev-only), Node engine warnings, SQLite enum note, AI sweep backoff (Phase 9).
+
+### Next phase
+
+- **Phase 8 — Dashboard and Task Management** (status NOT_STARTED). Do not begin without explicit instruction.
+
 ## Phase 6 Implementation Entry (2026-08-22)
 
 - **Current phase:** Phase 6 — AI Task Extraction
@@ -288,7 +351,7 @@ Runtime smoke (exact): unconfigured server → 503 `WEBHOOK_NOT_CONFIGURED`; sig
 | 4 | Inbound Email Infrastructure | COMPLETED |
 | 5 | Email Parsing and Normalization | COMPLETED |
 | 6 | AI Task Extraction | COMPLETED |
-| 7 | Task Review and Approval | NOT_STARTED |
+| 7 | Task Review and Approval | COMPLETED |
 | 8 | Dashboard and Task Management | NOT_STARTED |
 | 9 | Notifications | NOT_STARTED |
 | 10 | Security and Reliability Hardening | NOT_STARTED |

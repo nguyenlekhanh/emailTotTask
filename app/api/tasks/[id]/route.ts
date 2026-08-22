@@ -1,6 +1,7 @@
 import { getSessionFromRequest } from "@/lib/auth/session";
 import {
   hasOversizedBody,
+  conflict,
   internalError,
   notFound,
   payloadTooLarge,
@@ -30,7 +31,9 @@ export async function GET(
     const task = await getTask(session.user.id, parsedId.data);
     return Response.json(task);
   } catch (error) {
-    if (error instanceof TaskServiceError) return notFound();
+    if (error instanceof TaskServiceError) {
+      return error.code === "NOT_FOUND" ? notFound() : conflict(error.message);
+    }
     console.error("[api/tasks/:id] GET failed:", {
       message: error instanceof Error ? error.message : "unknown",
     });
@@ -59,7 +62,9 @@ export async function PATCH(
     const task = await updateTask(session.user.id, parsedId.data, parsed.data);
     return Response.json(task);
   } catch (error) {
-    if (error instanceof TaskServiceError) return notFound();
+    if (error instanceof TaskServiceError) {
+      return error.code === "NOT_FOUND" ? notFound() : conflict(error.message);
+    }
     console.error("[api/tasks/:id] PATCH failed:", {
       message: error instanceof Error ? error.message : "unknown",
     });
@@ -82,7 +87,9 @@ export async function DELETE(
     await deleteTask(session.user.id, parsedId.data);
     return new Response(null, { status: 204 });
   } catch (error) {
-    if (error instanceof TaskServiceError) return notFound();
+    if (error instanceof TaskServiceError) {
+      return error.code === "NOT_FOUND" ? notFound() : conflict(error.message);
+    }
     console.error("[api/tasks/:id] DELETE failed:", {
       message: error instanceof Error ? error.message : "unknown",
     });

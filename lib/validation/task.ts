@@ -63,6 +63,32 @@ export const listTasksSchema = z.object({
   status: taskStatusSchema.optional(),
 });
 
+/**
+ * Draft review editing (Phase 7): title/description/priority/dueDate only.
+ * Status changes on drafts happen exclusively via approve/reject — a client
+ * can never set a status on a draft directly, so review cannot be bypassed.
+ */
+export const draftEditSchema = z
+  .object({
+    title: taskTitleSchema.optional(),
+    description: taskDescriptionSchema.nullish(),
+    priority: taskPrioritySchema.optional(),
+    dueDate: taskDueDateSchema.nullish(),
+  })
+  .strip()
+  .refine((data) => Object.values(data).some((value) => value !== undefined), {
+    message: "Provide at least one field to update.",
+  });
+
+export const approveAllSchema = z
+  .object({
+    emailId: taskIdSchema.nullish().default(null),
+  })
+  .strip();
+
+export type DraftEditInput = z.output<typeof draftEditSchema>;
+export type ApproveAllInput = z.output<typeof approveAllSchema>;
+
 export type CreateTaskInput = z.output<typeof createTaskSchema>;
 export type UpdateTaskInput = z.output<typeof updateTaskSchema>;
 export type ListTasksInput = z.output<typeof listTasksSchema>;
