@@ -1,16 +1,18 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
+import { CLEAN_BODY_MAX_CHARS, normalizeEmailBody } from "@/lib/email/parse";
 import type { InboundEmailInput } from "@/lib/validation/email";
 
 /**
- * Inbound email intake: validate recipient → resolve inbox → deduplicate →
- * persist. Called only after webhook signature verification.
+ * Inbound email intake + parsing pipeline.
  *
- * Privacy: the raw body (text preferred, html fallback) is stored truncated
- * in `rawTextBody` as TRANSIENT storage for Phase 5 parsing, which consumes
- * and clears it. `excerpt` holds a small provisional text excerpt for
- * display until Phase 5 replaces it with the cleaned body. Attachments are
- * never accepted.
+ * Intake (`receiveInboundEmail`): validate recipient → resolve inbox →
+ * deduplicate → persist. Called only after webhook signature verification.
+ *
+ * Parsing (`processEmail`, Phase 5): converts the transient `rawTextBody`
+ * into a sanitized, quote-free, size-bounded plain text stored in
+ * `cleanBody`, replaces the provisional `excerpt`, and CLEARS the raw body —
+ * raw email is never permanent storage. Attachments are never accepted.
  */
 
 export const RAW_BODY_MAX_CHARS = 256_000;
@@ -74,3 +76,84 @@ export async function receiveInboundEmail(
     throw error;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Phase 5: parsing / normalization
+// ---------------------------------------------------------------------------
+
+export type ProcessResult = {
+  status: "PARSED" | "FAILED" | "SKIPPED";
+};
+
+/**
+ * Parses one email's transient raw body into the sanitized clean body and
+ * clears the raw (privacy contract). Idempotent: emails without a raw body
+ * (already parsed, or never had one) are skipped.
+ */
+export async function processEmail(emailId: string): Promise<ProcessResult> {
+  const email = await prisma.email.findUnique({
+    where: { id: emailId },
+    select: { id: true, rawTextBody: true },
+  });
+  if (!email || email.rawTextBody === null) return { status: "SKIPPED" };
+
+  try {
+    const cleanBody = normalizeEmailBody(email.rawTextBody);
+
+    await prisma.email.update({
+      where: { id: email.id },
+      data: {
+        cleanBody,
+        excerpt: cleanBody.slice(0, EXCERPT_MAX_CHARS) || null,
+        rawTextBody: null,
+        status: "PARSED",
+      },
+    });
+
+    console.info("[email] parsed", {
+      emailId: email.id,
+      cleanChars: cleanBody.length,
+    });
+    return { status: "PARSED" };
+  } catch (error) {
+    // Parsing failures mark the email retryable-FAILED; intake already
+    // succeeded so the provider is not asked to redeliver.
+    await prisma.email
+      .update({ where: { id: email.id }, data: { status: "FAILED" } })
+      .catch(() => undefined);
+    console.error("[email] parsing failed:", {
+      emailId: email.id,
+      message: error instanceof Error ? error.message : "unknown",
+    });
+    return { status: "FAILED" };
+  }
+}
+
+/**
+ * Sweeps all RECEIVED emails that still hold a raw body (e.g. left behind
+ * by an interrupted run) and parses them. Intended for a cron in Phase 9;
+ * also usable manually.
+ */
+export async function processPendingEmails(
+  limit = 50,
+): Promise<{ processed: number; parsed: number; failed: number }> {
+  const pending = await prisma.email.findMany({
+    where: { status: "RECEIVED", rawTextBody: { not: null } },
+    orderBy: { createdAt: "asc" },
+    take: limit,
+    select: { id: true },
+  });
+
+  let parsed = 0;
+  let failed = 0;
+  for (const { id } of pending) {
+    const result = await processEmail(id);
+    if (result.status === "PARSED") parsed += 1;
+    else if (result.status === "FAILED") failed += 1;
+  }
+
+  return { processed: pending.length, parsed, failed };
+}
+
+// Re-exported for callers/tests that need the clean-body bound.
+export { CLEAN_BODY_MAX_CHARS };

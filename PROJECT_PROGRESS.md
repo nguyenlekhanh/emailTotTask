@@ -1,5 +1,67 @@
 # MailTask AI — Progress Log
 
+## Phase 5 Implementation Entry (2026-08-22)
+
+- **Current phase:** Phase 5 — Email Parsing and Normalization
+- **Phase status:** COMPLETED
+- **Project state:** Inbound emails are now parsed and normalized end-to-end: the webhook stores and parses in the same request, producing a sanitized, quote-free, size-bounded plain-text `cleanBody` and clearing the transient raw body. **Phase 6 has NOT started** — no AI extraction, prompts, or task-draft creation exists.
+
+### Completed features
+
+- `lib/email/sanitize.ts` — dependency-free HTML→text conversion: comments, `<script>`, `<style>`, and `<head>` blocks dropped WITH content; structural tags (`<br>`, `</p>`, `</div>`, `</tr>`, `<li>`, headings) become newlines/bullets; all remaining tags stripped; ~40 named entities + numeric/hex code points decoded AFTER stripping so entity-encoded markup (`&lt;script&gt;…`) becomes inert literal text.
+- `lib/email/quotes.ts` — conservative quote/signature removal (English heuristics): `-----Original Message-----` / `----- Forwarded message -----` separators, forwarded header blocks (≥2 consecutive From:/To:/Subject:/… lines), `On … wrote:` reply markers, `--` signature delimiter, device signatures (`Sent from my iPhone`, `Get Outlook for …`); `>`-quoted lines dropped when other content remains; never returns empty (falls back to original).
+- `lib/email/parse.ts` — `normalizeEmailBody`: HTML detection (`looksLikeHtml`) → conversion → CRLF/whitespace normalization → quote stripping → hard cap `CLEAN_BODY_MAX_CHARS` = 20,000.
+- `lib/email/service.ts` — `processEmail(id)`: stores `cleanBody`, replaces the provisional `excerpt` (2,000-char cap), **clears `rawTextBody`**, sets status `PARSED` (or `FAILED`, retryable, on error); idempotent (raw-less emails are skipped). `processPendingEmails(limit)` sweeps `RECEIVED` rows still holding raw bodies (for a Phase 9 cron / manual retry).
+- Phase 4 webhook updated: after a successful `received`, the email is parsed inline — the transient raw body lives only within the single webhook request. Processing failure marks `FAILED` but the delivery still returns 200 (dedup makes provider redelivery useless; the sweep is the retry path).
+- `EMAIL_STATUSES` gained `PARSED`.
+
+### Incomplete features / deferrals
+
+- AI extraction/draft tasks → Phase 6 (will consume `cleanBody`). Review/approval UI → Phase 7. Processing-cron wiring → Phase 9. Non-English quote markers → future enhancement (documented heuristic limitation).
+
+### Files created
+
+- `lib/email/sanitize.ts`, `lib/email/quotes.ts`, `lib/email/parse.ts`, `tests/email-parsing.test.ts`
+- `prisma/migrations/20260822161249_phase5_email_parsing/migration.sql`
+
+### Files modified
+
+- `prisma/schema.prisma` (`Email.cleanBody`), `lib/email/service.ts` (processing functions), `lib/tasks/types.ts` (`PARSED` status), `app/api/webhooks/inbound-email/route.ts` (inline parse), `tests/inbound-email.test.ts` (post-parsing expectations), `PROJECT_PLAN.md`, `PROJECT_PROGRESS.md`, `PROJECT_RESULT.md`, `README.md`
+
+### Database changes
+
+- `Email.cleanBody String?` — sanitized plain-text body for AI/review (additive migration, no data loss). `rawTextBody` semantics: transient, cleared by processing.
+
+### API changes
+
+- None (no new endpoints). `POST /api/webhooks/inbound-email` behavior extended: successful deliveries now land as `PARSED` with `cleanBody` set and `rawTextBody` cleared in the same request; response shape unchanged.
+
+### Tests performed and results
+
+| Check | Command | Result |
+|---|---|---|
+| Full test suite | `npm test` | **PASS — 8 files, 122/122 tests** (29 new parsing tests; 93 regression incl. updated webhook tests) |
+| Lint | `npm run lint` | **PASS — 0 errors, 0 warnings** |
+| Type checking | `npm run typecheck` | **PASS** (includes `next typegen`) |
+| Production build | `npm run build` | **PASS** |
+| Migration | `prisma migrate dev` | **PASS** — additive `phase5_email_parsing` applied |
+| Runtime smoke (signed webhook, live server) | curl + DB check | **PASS** — HTML email with `<style>`, `<script>document.cookie</script>`, `&nbsp;`, bold/italic markup, entity-encoded quoted reply, `--` signature, device signature → stored `PARSED`, `rawTextBody: null`, `cleanBody: "Hi team,\n\nPlease review contract #C-42 & confirm by Friday 5pm."` |
+
+### Security/privacy verification
+
+- **Malicious HTML neutralized** (tested): script/style/comment/head content removed entirely (not leaked as text); event-handler attributes and URLs die with their tags; iframes stripped.
+- **XSS model**: output is plain text only; stored values never rendered as HTML (React text nodes escape on display). Entity-encoded markup decodes to inert literal text — asserted.
+- **Privacy contract honored**: `rawTextBody` cleared within the same webhook request as intake; `cleanBody`/`excerpt` are the only persisted content; clean body capped at 20,000 chars, excerpt at 2,000; logs carry emailId + character counts only — never content.
+- **Robustness**: never-empty quote stripping (falls back to original); idempotent reprocessing; oversized bodies bounded at intake (256k) and after parsing (20k).
+
+### Known issues
+
+- Quote/signature heuristics are English-only and conservative (a non-standard signature without `--` may survive into the clean body; Phase 7 review UI lets users edit). MIME parsing is intentionally absent — the provider contract delivers extracted text/html bodies. Carried over: Prisma CLI dev-chain advisories (dev-only), Node engine warnings, SQLite enum note, provider bridge = Phase 12.
+
+### Next phase
+
+- **Phase 6 — AI Task Extraction** (status NOT_STARTED). Do not begin without explicit instruction.
+
 ## Phase 4 Implementation Entry (2026-08-22)
 
 - **Current phase:** Phase 4 — Inbound Email Infrastructure
@@ -160,7 +222,7 @@ Runtime smoke (exact): unconfigured server → 503 `WEBHOOK_NOT_CONFIGURED`; sig
 | 2 | Authentication | COMPLETED |
 | 3 | Database and Core Task System | COMPLETED |
 | 4 | Inbound Email Infrastructure | COMPLETED |
-| 5 | Email Parsing and Normalization | NOT_STARTED |
+| 5 | Email Parsing and Normalization | COMPLETED |
 | 6 | AI Task Extraction | NOT_STARTED |
 | 7 | Task Review and Approval | NOT_STARTED |
 | 8 | Dashboard and Task Management | NOT_STARTED |

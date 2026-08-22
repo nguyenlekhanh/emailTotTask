@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { POST } from "@/app/api/webhooks/inbound-email/route";
 import { prisma } from "@/lib/db";
+import { CLEAN_BODY_MAX_CHARS } from "@/lib/email/parse";
 import {
   EXCERPT_MAX_CHARS,
   RAW_BODY_MAX_CHARS,
@@ -248,7 +249,7 @@ describe("verifyWebhookSignature", () => {
 // ---------------------------------------------------------------------------
 
 describe("POST /api/webhooks/inbound-email", () => {
-  it("accepts a signed valid email and stores it as RECEIVED", async () => {
+  it("accepts a signed valid email, parses it inline, and clears the raw body", async () => {
     const { user, inbox, address } = await createRecipient();
     const messageId = `<happy-${randomUUID()}@provider.example>`;
 
@@ -265,15 +266,17 @@ describe("POST /api/webhooks/inbound-email", () => {
       where: { id: body.emailId },
     });
     expect(stored).not.toBeNull();
-    expect(stored?.status).toBe("RECEIVED");
+    // Phase 5: the webhook parses in the same request.
+    expect(stored?.status).toBe("PARSED");
     expect(stored?.userId).toBe(user.id);
     expect(stored?.inboxAddressId).toBe(inbox.id);
     expect(stored?.messageId).toBe(messageId);
     expect(stored?.fromAddress).toBe("sender@example.com"); // normalized
     expect(stored?.toAddress).toBe(address);
-    expect(stored?.rawTextBody).toBe(
+    expect(stored?.cleanBody).toBe(
       "Please review the quarterly report by Friday.",
     );
+    expect(stored?.rawTextBody).toBeNull(); // privacy: raw cleared after parsing
     expect(stored?.receivedAt.toISOString()).toBe("2026-08-22T10:00:00.000Z");
   });
 
@@ -321,9 +324,10 @@ describe("POST /api/webhooks/inbound-email", () => {
       where: { messageId, inboxAddress: { localPart: address.split("@")[0] } },
     });
     expect(rows.length).toBe(1);
-    expect(rows[0]?.rawTextBody).toBe(
+    expect(rows[0]?.cleanBody).toBe(
       "Please review the quarterly report by Friday.",
     );
+    expect(rows[0]?.status).toBe("PARSED");
   });
 
   it("deduplicates per inbox: same messageId to another inbox is received", async () => {
@@ -489,7 +493,7 @@ describe("POST /api/webhooks/inbound-email", () => {
     expect(response.status).toBe(413);
   });
 
-  it("truncates the transient raw body at intake", async () => {
+  it("bounds the stored clean body when the raw is oversized", async () => {
     const { address } = await createRecipient();
 
     const response = await POST(
@@ -504,8 +508,12 @@ describe("POST /api/webhooks/inbound-email", () => {
     expect(response.status).toBe(200);
     const { emailId } = (await response.json()) as { emailId: string };
     const stored = await prisma.email.findUnique({ where: { id: emailId } });
-    expect(stored?.rawTextBody?.length).toBe(RAW_BODY_MAX_CHARS);
+    // Intake truncates the raw to RAW_BODY_MAX_CHARS (service-level test);
+    // parsing then bounds the clean body to its own cap and clears the raw.
+    expect(stored?.status).toBe("PARSED");
+    expect(stored?.cleanBody?.length).toBe(CLEAN_BODY_MAX_CHARS);
     expect(stored?.excerpt?.length).toBe(EXCERPT_MAX_CHARS);
+    expect(stored?.rawTextBody).toBeNull();
   });
 
   it("falls back to the html body when no text body is provided", async () => {
@@ -522,8 +530,10 @@ describe("POST /api/webhooks/inbound-email", () => {
     expect(response.status).toBe(200);
     const { emailId } = (await response.json()) as { emailId: string };
     const stored = await prisma.email.findUnique({ where: { id: emailId } });
-    expect(stored?.rawTextBody).toBe("<p>html only</p>");
-    expect(stored?.excerpt).toBeNull();
+    // The html fallback was used as raw input and parsed to plain text.
+    expect(stored?.cleanBody).toBe("html only");
+    expect(stored?.excerpt).toBe("html only");
+    expect(stored?.rawTextBody).toBeNull();
   });
 });
 

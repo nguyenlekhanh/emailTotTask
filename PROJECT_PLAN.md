@@ -1,6 +1,6 @@
 # MailTask AI — Implementation Plan
 
-> Status: IN PROGRESS — Phases 1–4 COMPLETED (2026-08-22). Phases 5–12 NOT_STARTED.
+> Status: IN PROGRESS — Phases 1–5 COMPLETED (2026-08-22). Phases 6–12 NOT_STARTED.
 
 ## Overview
 
@@ -126,7 +126,7 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
   - Tests: 22 new — 9 signature-verification unit tests (valid/uppercase/wrong-secret/tampered/missing headers/stale/future/boundary/malformed) + 13 endpoint integration tests (receive+persist, recipient normalization, idempotent duplicates incl. non-overwrite, per-inbox dedup, unknown/inactive recipient 404, signature-before-recipient ordering, invalid JSON/payloads 400, oversized 413, intake truncation, html fallback, excerpt cap). 93 total, all passing.
 
 ### Phase 5 — Email Parsing and Normalization
-- **Status:** NOT_STARTED
+- **Status:** COMPLETED (2026-08-22)
 - **Objective:** Convert raw inbound email into clean, structured plain text for AI.
 - **Features:** MIME parsing, HTML sanitization (strip scripts/styles — never render raw HTML), quote/signature removal (heuristic), extraction of sender, subject, body, dates; size guard (truncate oversized bodies); store sanitized excerpt only.
 - **Files:** `lib/email/parse.ts`, `lib/email/sanitize.ts`, `lib/email/quotes.ts`.
@@ -134,6 +134,12 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
 - **Tests:** parser unit tests: plain text, HTML email, quoted replies, signatures, oversized email, malicious HTML.
 - **Security:** sanitize all HTML before any storage; render only as escaped text in UI (XSS prevention).
 - **Completion criteria:** typical forwarded emails produce clean body text; malicious HTML is neutralized.
+- **As implemented:**
+  - Three dependency-free pure modules: `sanitize.ts` (HTML→text: drops comments/`<script>`/`<style>`/`<head>` WITH content, converts structural tags to newlines/bullets, strips all remaining tags, then decodes ~40 named + numeric/hex entities — decoding happens AFTER stripping so entity-encoded markup becomes inert literal text), `quotes.ts` (conservative English heuristics: `-----Original Message-----`/`----- Forwarded message -----` separators, ≥2-line forwarded header blocks, `On … wrote:` markers, `--` signature delimiter, device signatures; drops `>`-quoted lines; never returns empty — falls back to original), `parse.ts` (`normalizeEmailBody`: HTML detection → conversion → whitespace/CRLF normalization → quote stripping → hard cap at `CLEAN_BODY_MAX_CHARS` = 20,000).
+  - Processing (`lib/email/service.ts`): `processEmail(id)` stores the sanitized text in the new `Email.cleanBody`, replaces the provisional `excerpt` (2,000-char cap), and **clears `rawTextBody`** — the Phase 4 "raw is transient" privacy contract is honored within the same webhook request (the Phase 4 route now parses inline). `PARSED`/`FAILED` statuses added to the email status set; `processPendingEmails()` sweeps any `RECEIVED` rows still holding a raw body (for a Phase 9 cron / manual retry). Processing failure marks the email `FAILED` (retryable) without failing the delivery.
+  - Migration `20260822161249_phase5_email_parsing` adds `Email.cleanBody String?` (additive).
+  - MIME parsing itself is not needed: the provider contract already delivers extracted text/html bodies; parsing here means normalization of those bodies (documented decision).
+  - Tests: 29 new (HTML→text incl. scripts/styles/comments/event-handlers/iframes/entities incl. entity-encoded script; quote/signature matrix incl. no-false-positives and never-empty fallback; full pipeline incl. CRLF, HTML-with-entity-quotes, length caps, signature-only bodies; DB processing incl. raw cleared, excerpt cap, idempotency, pending sweep; intake raw truncation; end-to-end webhook → parsed row). Phase 4 webhook tests updated for inline parsing. 122 total, all passing.
 
 ### Phase 6 — AI Task Extraction
 - **Status:** NOT_STARTED

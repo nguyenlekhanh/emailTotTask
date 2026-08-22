@@ -19,6 +19,7 @@ export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 export const EMAIL_STATUSES = [
   "RECEIVED",
   "PROCESSING",
+  "PARSED",
   "PROCESSED",
   "FAILED",
   "IGNORED",

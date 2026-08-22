@@ -4,7 +4,11 @@ import {
   payloadTooLarge,
   validationError,
 } from "@/lib/api/http";
-import { InboundEmailError, receiveInboundEmail } from "@/lib/email/service";
+import {
+  InboundEmailError,
+  processEmail,
+  receiveInboundEmail,
+} from "@/lib/email/service";
 import { verifyWebhookSignature } from "@/lib/email/verify";
 import { getEnv } from "@/lib/env";
 import { inboundEmailSchema } from "@/lib/validation/email";
@@ -72,9 +76,14 @@ export async function POST(request: Request) {
   try {
     const result = await receiveInboundEmail(parsed.data);
     if (result.status === "received") {
+      // Phase 5: parse/normalize inline so the transient raw body is
+      // consumed and cleared within the same request. A parsing failure
+      // marks the email FAILED (retryable) — the delivery itself was valid.
+      const processing = await processEmail(result.emailId);
       console.info("[inbound] email received", {
         emailId: result.emailId,
         bytes: rawBody.length,
+        parsed: processing.status,
       });
     } else {
       console.info("[inbound] duplicate delivery ignored", {

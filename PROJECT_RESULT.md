@@ -1,12 +1,12 @@
 # MailTask AI — Project Result
 
-> **Phases 1–4 of 12 (Foundation, Authentication, Database & Core Task System, Inbound Email Infrastructure) are implemented and fully verified. Phases 5–12 have not started; sections describing them remain the approved plan.**
+> **Phases 1–5 of 12 (Foundation, Authentication, Database & Core Task System, Inbound Email Infrastructure, Email Parsing & Normalization) are implemented and fully verified. Phases 6–12 have not started; sections describing them remain the approved plan.**
 
 ## Summary
 
-MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails arrive via a signed provider webhook (Phase 4 ✅), will be parsed and cleaned (Phase 5), run through AI extraction (Phase 6), and become final tasks after user review/edit/approval (Phase 7).
+MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails arrive via a signed provider webhook (Phase 4 ✅), are parsed and cleaned (Phase 5 ✅), will run through AI extraction (Phase 6), and become final tasks after user review/edit/approval (Phase 7).
 
-Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), the database + core task system (Phase 3), and the inbound email webhook (Phase 4) — HMAC-signed, idempotent intake that validates the recipient and stores emails as `RECEIVED` with a transient raw body for Phase 5. 93 tests, lint, typecheck, and production build all pass.
+Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), the database + core task system (Phase 3), the inbound email webhook (Phase 4), and email parsing/normalization (Phase 5) — a signed delivery lands as a `PARSED` email with a sanitized, quote-free, size-bounded plain-text `cleanBody`, with the raw body cleared in the same request. 122 tests, lint, typecheck, and production build all pass.
 
 ## Architecture decisions
 
@@ -27,7 +27,7 @@ Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (
 | 2 | Authentication | **COMPLETED** | Register/login/logout, sessions, route protection |
 | 3 | Database and Core Task System | **COMPLETED** | Inbox addresses, Email foundation, task CRUD + authz |
 | 4 | Inbound Email Infrastructure | **COMPLETED** | Signed webhook, recipient validation, dedup, idempotent intake |
-| 5 | Email Parsing and Normalization | NOT_STARTED | MIME parse, HTML sanitize, quote/signature removal, truncation |
+| 5 | Email Parsing and Normalization | **COMPLETED** | HTML→text sanitization, quote/signature removal, size-bounded clean body |
 | 6 | AI Task Extraction | NOT_STARTED | Strict-JSON extraction, validation/repair, drafts, audit, injection defense |
 | 7 | Task Review and Approval | NOT_STARTED | Review UI, edit, approve/reject, idempotent state machine |
 | 8 | Dashboard and Task Management | NOT_STARTED | Filters, sorting, search, overdue view, inbox settings |
@@ -188,17 +188,70 @@ curl -X POST localhost:3000/api/webhooks/inbound-email -H "x-webhook-timestamp: 
 
 **Phase 5 — Email Parsing and Normalization**: process `RECEIVED` emails — sanitize HTML, strip quotes/signatures, produce the clean body in `excerpt`, and clear `rawTextBody`. Not started; awaits explicit instruction.
 
+## Phase 5 result — Email Parsing and Normalization
+
+### Parsing/normalization behavior
+
+Three dependency-free pure modules, then a persistence step:
+
+1. **`lib/email/sanitize.ts` — HTML→text.** Comments, `<script>`, `<style>`, and `<head>` blocks are dropped WITH their content (hidden payloads never leak into the text). Structural tags become text structure: `<br>`/`</p>`/`</div>`/`</tr>`/headings → newlines, `<li>` → "- " bullets. Every remaining tag is stripped (event handlers, URLs, images, iframes die with their tags). Finally ~40 named entities plus numeric/hex code points are decoded — decoding runs AFTER stripping, so entity-encoded markup (`&lt;script&gt;alert(1)&lt;/script&gt;`) decodes into inert literal text. `looksLikeHtml()` distinguishes HTML from plain text ("2 < 3" is not HTML).
+2. **`lib/email/quotes.ts` — quote/signature removal.** Conservative English heuristics cut at the FIRST boundary: `-----Original Message-----` / `----- Forwarded message -----` separators; forwarded header blocks (≥2 consecutive `From:`/`To:`/`Subject:`/`Sent:`/… lines); `On …, … wrote:` reply markers; the standard `--` signature delimiter; device signatures ("Sent from my iPhone", "Get Outlook for …"). `>`-prefixed quoted lines are dropped when non-quoted content remains. The function never returns empty — if everything looked quoted, the original is preserved.
+3. **`lib/email/parse.ts` — `normalizeEmailBody(raw)`.** HTML detection → conversion → CRLF/whitespace normalization (CRLF→LF, NBSP→space, collapse runs, cap blank lines) → quote stripping → hard cap at `CLEAN_BODY_MAX_CHARS` (20,000).
+
+**Persistence (`lib/email/service.ts`)**: `processEmail(id)` stores the result in `Email.cleanBody`, replaces the provisional `excerpt` (2,000 chars), **clears `rawTextBody`**, and sets status `PARSED` (or `FAILED`, retryable, on error). It is idempotent (emails without raw are skipped). The Phase 4 webhook now parses inline after a successful intake, so the transient raw body only ever exists within a single webhook request; a processing failure still returns 200 (delivery was valid) and the email becomes `FAILED` for retry. `processPendingEmails(limit)` sweeps `RECEIVED` rows that still hold a raw body (interrupted runs; future Phase 9 cron / manual retry).
+
+### Important technical decisions
+
+- **No HTML sanitizer dependency**: the output is plain text only and is never rendered as HTML anywhere (React text nodes escape on display). A focused converter with tests covers the actual threat — no markup survives as markup and hidden payloads are dropped — without a DOM sanitizer's weight. Documented as the XSS model.
+- **MIME parsing intentionally absent**: the provider contract already delivers extracted `text`/`html` bodies; "parsing" here means normalizing those bodies. A raw-MIME provider bridge would be a Phase 12 adapter concern.
+- **Decoding after stripping**: guarantees entity-encoded scripts can't re-materialize as markup.
+- **Never-empty quote stripping**: a false-positive cut must never destroy the entire message.
+- **Inline processing** honors the Phase 4 privacy promise (raw cleared in-request) and keeps the webhook fast (pure string operations).
+
+### Database migration
+
+`20260822161249_phase5_email_parsing` — additive `ALTER TABLE "Email" ADD COLUMN "cleanBody" TEXT;`. Email status set gains `PARSED` (`RECEIVED` → `PARSED` | `FAILED`). No data loss.
+
+### Tests
+
+29 new (122 total, all passing):
+- **HTML→text (6):** basic markup/newlines/lists/table rows; scripts/styles/comments/head removed entirely; dangerous attributes (`onclick`, `onerror` `<img>`, `<iframe>`) stripped with tags; entity decoding (named/numeric/hex incl. emoji; entity-encoded script → inert literal text); unknown entities untouched + invalid code points dropped; heuristic HTML detection.
+- **Quote/signature (9):** `On … wrote:` blocks; `-----Original Message-----`; header blocks without separator; `--` delimiter; device signatures; `>`-lines without marker; no false positives on plain multi-line text; never-empty fallback; lone header-like line not treated as a block.
+- **Pipeline (6):** typical HTML email → clean text (link text kept, href dropped); CRLF/whitespace normalization; plain-text quote stripping; HTML with entity-encoded quotes (decode happens before quote removal); clean-body length cap; signature-only body → empty string.
+- **Processing (6):** parse → `cleanBody`/`excerpt` set + raw cleared + `PARSED`; excerpt capped independently; idempotent reprocess (SKIPPED); unknown id safe; `processPendingEmails` sweep (processes pending, second sweep empty); intake raw truncation at `RAW_BODY_MAX_CHARS` (service level).
+- **End-to-end (1):** signed webhook delivery of an HTML email with quoted reply → row lands `PARSED` with clean body and `rawTextBody` null in the same request.
+- Updated Phase 4 webhook tests for the new post-parsing state (PARSED/cleanBody/raw-null) — 93 regression tests total remain green.
+
+### Security/privacy considerations
+
+Malicious HTML neutralized by construction (no markup survives as markup; hidden payloads dropped, not leaked); stored content is plain text rendered only through escaped text nodes; entity-encoded payloads become inert literal text (asserted). Privacy contract honored: `rawTextBody` cleared in the same request as intake; only `cleanBody` (≤20,000 chars) and `excerpt` (≤2,000 chars) persist; logs carry emailId and character counts only. Robustness: never-empty heuristics, idempotent processing, bounded sizes at intake and post-parse.
+
+### Known issues
+
+- Quote/signature heuristics are English-only and intentionally conservative — non-standard signatures (no `--` line) may survive into `cleanBody`; the Phase 7 review UI allows editing before approval.
+- Carried over: provider bridge (Phase 12), Prisma CLI dev-chain advisories (dev-only), Node engine warnings, SQLite enum note.
+
+### How to run/test Phase 5
+
+`npm test` covers the full matrix. Live check: start the dev server with `INBOUND_EMAIL_WEBHOOK_SECRET`, deliver a signed HTML email to your inbox address (see PROJECT_RESULT Phase 4 run instructions), then inspect the row: `status: "PARSED"`, `rawTextBody: null`, `cleanBody` contains the sanitized text.
+
+### Next recommended step
+
+**Phase 6 — AI Task Extraction**: consume `cleanBody` with a strict-JSON OpenAI-compatible call, validate with zod, create `DRAFT` tasks, record `AIGeneration` audit rows, and handle the full failure matrix (invalid JSON, zero tasks, provider unavailable, prompt injection). Not started; awaits explicit instruction.
+
+
+
 ## Implemented foundation (Phases 1–2, recap)
 
 - **Phase 1:** responsive shell, landing page, error pages, security headers, `/api/health`, env validation, tooling (vitest/eslint/prettier).
 - **Phase 2:** Better Auth email+password flows (`/api/auth/*`), scrypt hashing, DB-backed httpOnly sessions (Secure + `__Secure-` in production), `/login`, `/register`, protected `/dashboard`, `proxy.ts` pre-check, `instrumentation.ts` fail-fast boot, generic auth errors.
 
-## Planned database structure (Phase 5+ additions)
+## Planned database structure (Phase 6+ additions)
 
 - **AIGeneration** (Phase 6) — N:1 Email; model, prompt version, validated JSON output, token usage, status.
 - **Subscription** (Phase 11) — 1:1 User; Stripe plan and state.
 - **Notification** (Phase 9) — N:1 User; type, status, metadata (no content bodies).
-- Task gains `DRAFT` status + confidence in Phase 6/7; Email gains parsed fields in Phase 5.
+- Task gains `DRAFT` status + confidence in Phase 6/7. (Email parsed fields — `cleanBody` — were added in Phase 5.)
 
 ## Planned API structure (remaining)
 
@@ -215,13 +268,13 @@ Planned: rate limiting (Phase 10); HTML sanitization at parse and escaped-text-o
 
 ## Privacy considerations
 
-Stored today: user accounts (auth), inbox addresses (random tokens), email metadata + provisional excerpt + transient truncated `rawTextBody` (raw is cleared by Phase 5 processing; attachments never stored), tasks (user-authored or future AI drafts). Logs contain no email/task content — only ids and byte sizes. Account deletion cascades everything the user owns. Future phases: excerpt retention policy + user-triggered deletion (Phase 10), AI provider handling (Phase 6).
+Stored today: user accounts (auth), inbox addresses (random tokens), email metadata + sanitized `cleanBody` (≤20,000 chars) + `excerpt` (≤2,000 chars) — the raw body exists only transiently within the intake request and is cleared by Phase 5 processing; attachments never stored. Tasks (user-authored or future AI drafts). Logs contain no email/task content — only ids and byte sizes. Account deletion cascades everything the user owns. Future phases: excerpt retention policy + user-triggered deletion (Phase 10), AI provider handling (Phase 6).
 
 ## Testing strategy
 
-Current: 93 vitest tests — env validation (14), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), inbound webhook signature + integration (22), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (signed webhook deliveries against a live dev server).
+Current: 122 vitest tests — env validation (14), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), inbound webhook signature + integration (22), email parsing/normalization (29), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (signed webhook deliveries incl. parsed output verification against a live dev server).
 
-Planned: parser unit tests incl. malicious HTML (Phase 5), AI mock tests (Phase 6), approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-email verification (Phase 12).
+Planned: AI mock tests (Phase 6), approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-email verification (Phase 12).
 
 ## Known risks
 

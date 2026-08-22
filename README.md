@@ -26,7 +26,7 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - **Testing:** Vitest · **Formatting:** Prettier · **Linting:** ESLint 9
 - **Deployment:** Vercel + managed PostgreSQL (Phase 12)
 
-## What Works Today (Phases 1–4)
+## What Works Today (Phases 1–5)
 
 **Authentication (Phase 2):** register/login/logout with email + password (8+ chars); sessions are opaque DB-backed tokens in httpOnly `SameSite=Lax` cookies (`Secure` + `__Secure-` prefix in production); `/dashboard` is protected; generic login errors (no account enumeration).
 
@@ -43,6 +43,12 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - The recipient address is validated against active inbox addresses (unknown → 404); delivery is idempotent — duplicate deliveries return `200 {status:"duplicate"}` and never reprocess (database-enforced per `(inbox, messageId)`).
 - Emails are stored as `RECEIVED` with metadata, a provisional excerpt, and a **transient, truncated raw body** that Phase 5 will parse and clear — raw email is never permanent storage, and attachments are never accepted.
 - Payload contract (JSON): `{ messageId, from, to, subject?, text?, html?, receivedAt? }` — provider-agnostic; Mailgun-style native HMAC signing maps 1:1 via an adapter.
+
+**Email parsing and normalization (Phase 5):**
+
+- Every delivered email is parsed inline, in the same webhook request: HTML → safe plain text (scripts/styles/comments/head removed with their content, structural tags → newlines/bullets, entities decoded after stripping so encoded markup becomes inert text), then quoted replies (`-----Original Message-----`, `On … wrote:`, `>`-lines) and signatures (`--`, "Sent from my iPhone") are stripped, whitespace normalized, and the result capped at 20,000 chars.
+- The sanitized text is stored in `Email.cleanBody` (with a 2,000-char `excerpt` for display) and the transient raw body is **cleared** — emails land as `PARSED`. A `processPendingEmails()` sweep handles interrupted runs; parse failures mark the email `FAILED` (retryable).
+- Output is plain text only and is always rendered as escaped text (never HTML) — malicious emails are neutralized by construction.
 
 ## Task API
 
@@ -68,7 +74,7 @@ Single Next.js application (no microservices) with:
 
 ## Development Status
 
-**Phases 1–4 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 5–12 have not started.
+**Phases 1–5 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 6–12 have not started.
 
 | Phase | Name | Status |
 |---|---|---|
@@ -76,7 +82,7 @@ Single Next.js application (no microservices) with:
 | 2 | Authentication | **COMPLETED** |
 | 3 | Database and Core Task System | **COMPLETED** |
 | 4 | Inbound Email Infrastructure | **COMPLETED** |
-| 5 | Email Parsing and Normalization | NOT_STARTED |
+| 5 | Email Parsing and Normalization | **COMPLETED** |
 | 6 | AI Task Extraction | NOT_STARTED |
 | 7 | Task Review and Approval | NOT_STARTED |
 | 8 | Dashboard and Task Management | NOT_STARTED |
@@ -112,7 +118,7 @@ Useful scripts:
 |---|---|
 | `npm run dev` | Development server |
 | `npm run build` / `npm start` | Production build / serve |
-| `npm test` | Run the vitest suite (93 tests) |
+| `npm test` | Run the vitest suite (122 tests) |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Route typegen + TypeScript check |
 | `npm run db:push` | Apply the Prisma schema to the database |
@@ -120,7 +126,7 @@ Useful scripts:
 
 ### Testing
 
-`npm test` covers: environment validation, auth input schemas, HTTP-level auth integration (registration, login, sessions, logout, no-enumeration), inbox address generation/uniqueness/collision-retry/signup-hook, task database relationships + cascade behavior + dedup constraint, task service and API CRUD, cross-user access (IDOR) rejection at both layers, input validation, deterministic bounded pagination, and the inbound webhook (signature verification incl. replay/tamper rejection, idempotent duplicates, recipient validation, payload/size guards). Manual task flow: register → dashboard (shows your inbox address) → create/edit/complete/delete tasks.
+`npm test` covers: environment validation, auth input schemas, HTTP-level auth integration (registration, login, sessions, logout, no-enumeration), inbox address generation/uniqueness/collision-retry/signup-hook, task database relationships + cascade behavior + dedup constraint, task service and API CRUD, cross-user access (IDOR) rejection at both layers, input validation, deterministic bounded pagination, the inbound webhook (signature verification incl. replay/tamper rejection, idempotent duplicates, recipient validation, payload/size guards), and email parsing/normalization (malicious HTML neutralization, entity decoding, quote/signature removal, size caps, inline webhook parsing with raw-body clearing). Manual task flow: register → dashboard (shows your inbox address) → create/edit/complete/delete tasks.
 
 ## How the Project Is Being Developed
 

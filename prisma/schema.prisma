@@ -119,6 +119,7 @@ model Email {
   toAddress      String?
   subject        String?
   excerpt        String?
+  cleanBody      String?
   rawTextBody    String?
   receivedAt     DateTime      @default(now())
   status         String        @default("RECEIVED")
