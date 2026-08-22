@@ -1,12 +1,12 @@
 # MailTask AI — Project Result
 
-> **Phases 1–5 of 12 (Foundation, Authentication, Database & Core Task System, Inbound Email Infrastructure, Email Parsing & Normalization) are implemented and fully verified. Phases 6–12 have not started; sections describing them remain the approved plan.**
+> **Phases 1–6 of 12 (Foundation, Authentication, Database & Core Task System, Inbound Email Infrastructure, Email Parsing & Normalization, AI Task Extraction) are implemented and fully verified. Phases 7–12 have not started; sections describing them remain the approved plan.**
 
 ## Summary
 
-MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails arrive via a signed provider webhook (Phase 4 ✅), are parsed and cleaned (Phase 5 ✅), will run through AI extraction (Phase 6), and become final tasks after user review/edit/approval (Phase 7).
+MailTask AI is a SaaS app that turns forwarded emails into actionable tasks. Each user gets a unique inbound address (`abc123@in.example.com`). Forwarded emails arrive via a signed provider webhook (Phase 4 ✅), are parsed and cleaned (Phase 5 ✅), run through AI extraction (Phase 6 ✅), and become final tasks after user review/edit/approval (Phase 7, planned).
 
-Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), the database + core task system (Phase 3), the inbound email webhook (Phase 4), and email parsing/normalization (Phase 5) — a signed delivery lands as a `PARSED` email with a sanitized, quote-free, size-bounded plain-text `cleanBody`, with the raw body cleared in the same request. 122 tests, lint, typecheck, and production build all pass.
+Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (Phase 2), the database + core task system (Phase 3), the inbound email webhook (Phase 4), email parsing/normalization (Phase 5), and AI task extraction (Phase 6) — a signed delivery now flows through the complete pipeline to validated `DRAFT` tasks with a full audit trail, with classified retryable failure states at every step. 152 tests, lint, typecheck, and production build all pass.
 
 ## Architecture decisions
 
@@ -28,7 +28,7 @@ Implemented so far: the Next.js 16 foundation (Phase 1), secure authentication (
 | 3 | Database and Core Task System | **COMPLETED** | Inbox addresses, Email foundation, task CRUD + authz |
 | 4 | Inbound Email Infrastructure | **COMPLETED** | Signed webhook, recipient validation, dedup, idempotent intake |
 | 5 | Email Parsing and Normalization | **COMPLETED** | HTML→text sanitization, quote/signature removal, size-bounded clean body |
-| 6 | AI Task Extraction | NOT_STARTED | Strict-JSON extraction, validation/repair, drafts, audit, injection defense |
+| 6 | AI Task Extraction | **COMPLETED** | Strict-JSON extraction, validation/repair, DRAFT tasks, audit, injection defense |
 | 7 | Task Review and Approval | NOT_STARTED | Review UI, edit, approve/reject, idempotent state machine |
 | 8 | Dashboard and Task Management | NOT_STARTED | Filters, sorting, search, overdue view, inbox settings |
 | 9 | Notifications | NOT_STARTED | Drafts-ready email, daily digest cron, notification log |
@@ -241,6 +241,82 @@ Malicious HTML neutralized by construction (no markup survives as markup; hidden
 
 
 
+## Phase 6 result — AI Task Extraction
+
+### AI architecture / model integration
+
+OpenAI-compatible chat-completions API called via plain `fetch` (no SDK): `${OPENAI_BASE_URL}/chat/completions` with `temperature: 0`, authorized by `OPENAI_API_KEY` (server-side only; **required in production** — boot fails fast). Defaults: `OPENAI_BASE_URL=https://api.openai.com/v1`, `OPENAI_MODEL=gpt-4o-mini` (both overridable for any compatible provider). The chat function is injectable (`ChatFn`), so the entire test suite runs against mocks with zero network calls.
+
+### Validation behavior
+
+`lib/ai/schema.ts` — the model's reply must parse into `{"tasks":[…]}` where each task has title (1–200), description (≤5000|null), dueDate (strict ISO 8601|null — no date-ish strings), priority (LOW/MEDIUM/HIGH), confidence (int 0–100), references (≤10 × ≤500 chars), max 10 tasks. Unknown fields are stripped (a model-emitted `userId` or `systemPromptLeak` never passes through). Anything else → validation failure → repair retry → `invalid_output` → email `AI_FAILED`. **Nothing unvalidated ever reaches the database.**
+
+### Retry/repair behavior
+
+1. Attempt 1: system+user messages → reply.
+2. `extractJsonObject` strips code fences/prose and extracts the outermost `{…}` → JSON.parse → zod.
+3. On invalid JSON *or* schema violation: attempt 2 with a repair conversation (original messages + the invalid assistant reply + a correction instruction).
+4. Second failure → `invalid_output`; provider network errors → `provider_error`; `AbortSignal.timeout(15s)` → `timeout`; missing key → `unconfigured`. The engine never throws; every terminal state is recorded on the email + audit row. AI_FAILED emails are retryable (`extractPendingEmails` sweep; re-runs never duplicate drafts — atomic status claim via `updateMany` PARSED/AI_FAILED→PROCESSING guarantees exactly-once drafting).
+
+### Outcomes
+
+| Model result | Email status | Tasks |
+|---|---|---|
+| ≥1 valid task | `PROCESSED` | N × `DRAFT` (confidence + references-in-description stored) |
+| Zero tasks (`[]`) | `NO_TASKS` | none |
+| Invalid after repair / provider failure / timeout / unconfigured | `AI_FAILED` (retryable) | none |
+
+Low-confidence drafts are still drafted — with their confidence stored (Phase 7 review UI will badge `LOW_CONFIDENCE_THRESHOLD = 50`); **nothing is ever auto-approved.**
+
+### Prompt-injection defense
+
+All instructions live in the system message; the user message carries only data: subject + `CURRENT_DATE` + the body wrapped in `<<<EMAIL … EMAIL>>>` delimiters. The system prompt explicitly declares the body UNTRUSTED DATA and orders the model to ignore any embedded instructions ("ignore previous instructions", prompt-dump requests, fake system messages, rule-change attempts). Rules require null dueDate when ambiguous (with CURRENT_DATE for legitimate relative deadlines) and `[]` when nothing is actionable. Tests assert: the body never appears in the system message; injection payloads appear only inside the delimiters; the defense text is present. Final backstop: whatever the model outputs must pass the strict zod schema — injection cannot manufacture database access, ownership, or status changes.
+
+### Files
+
+Created: `lib/ai/{schema,prompt,extract}.ts`, `lib/tasks/draft.ts`, `tests/ai-extraction.test.ts`, `tests/webhook-ai.test.ts`, `prisma/migrations/20260822163418_phase6_ai_extraction/`.
+Modified: `prisma/schema.prisma`, `lib/tasks/{types,service}.ts`, `lib/validation/task.ts`, `app/api/webhooks/inbound-email/route.ts`, `lib/env.ts`, `vitest.config.ts`, `tests/env.test.ts`, `tests/inbound-email.test.ts`, `tests/email-parsing.test.ts`, `.env.example`, docs.
+
+### Database changes
+
+- `AIGeneration` (audit): emailId (cascade), model, promptVersion, status SUCCEEDED|FAILED, reason, tasksFound, inputChars, outputChars, rawOutput (≤20k, model output only — never the email input), errorMessage (≤500), attempts, durationMs; `@@index([emailId])`.
+- `Task.confidence Int?`; `DRAFT` added to the task status values (manual APIs/listings exclude drafts via `USER_TASK_STATUSES`).
+- Email statuses now: RECEIVED / PROCESSING / PARSED / NO_TASKS / PROCESSED / AI_FAILED / FAILED / IGNORED.
+
+### API changes
+
+No new endpoints. The webhook pipeline is now intake → parse → extract → draft, inline, with the response unchanged (`{status:"received"|"duplicate"}`); extraction failures do not fail the delivery.
+
+### Tests
+
+30 new (152 total, all passing):
+- **Schema (3):** valid result; empty list; 10-case malformed matrix (bad priority/confidence/title/dueDate counts/reference arrays); unknown-field stripping.
+- **Prompt (2):** instruction/data separation + delimiters + injection payload as data + CURRENT_DATE; repair-message construction.
+- **Engine (9):** valid JSON; fenced JSON; repair recovery (attempts=2, repair conversation verified); schema-violation recovery; double-failure → invalid_output with raw kept; timeout classification; provider-error classification; empty-reply retry; zero-task success; unconfigured (fresh module import without a key).
+- **Draft service (8):** drafts + audit row (status/confidence/priority/dueDate/references/userId/email PROCESSED); NO_TASKS + audit; AI_FAILED + audit with reason; skip-guards (claimed PROCESSING / finished PROCESSED / missing id); AI_FAILED retry without duplication (2 audit rows, 1 draft set); low-confidence stays DRAFT; drafts excluded from default listings; sweep with injected extractor.
+- **Webhook e2e (3, mocked extractor):** DRAFT tasks created inline from the parsed cleanBody + audit; NO_TASKS; delivery still 200 with AI_FAILED on extraction failure.
+- 122 regression tests from Phases 1–5 remain green (webhook parse-scope tests mock the draft module).
+
+### Security considerations
+
+API key server-side only + production boot enforcement; email content framed as untrusted data and never in the system message; strict schema validation as the final backstop (no client-controllable fields; drafts inherit server-side ownership); audits store model output and char counts but never the email input body; logs carry ids/reasons/counts only. Verified live without a key: full pipeline degrades gracefully to `AI_FAILED` (reason `unconfigured`), delivery 200, no crash.
+
+### Known issues
+
+- Webhook latency now includes AI time (≤15s×2 worst case); provider timeout + redelivery is safe by design (dedup + atomic claim) but a Phase 9 cron should take over sweeps/backoff.
+- No `response_format` header sent (max provider compatibility; repair path covers formatting drift).
+- Carried over: provider bridge (Phase 12), Prisma CLI advisories (dev-only), Node engine warnings, SQLite enum note.
+
+### How to run/test Phase 6
+
+`npm test` covers the full matrix with mocked providers. Live: set `OPENAI_API_KEY` (plus optional `OPENAI_MODEL`/`OPENAI_BASE_URL`) and deliver a signed actionable email — the row lands `PROCESSED` with DRAFT tasks (inspect via Prisma). Without a key, the same delivery lands `AI_FAILED` reason `unconfigured` (verified live).
+
+### Next recommended step
+
+**Phase 7 — Task Review and Approval**: review UI for drafts (confidence badges, source email excerpt), edit-before-approve, approve → TODO, reject → REJECTED, idempotent state machine. Not started; awaits explicit instruction.
+
+
+
 ## Implemented foundation (Phases 1–2, recap)
 
 - **Phase 1:** responsive shell, landing page, error pages, security headers, `/api/health`, env validation, tooling (vitest/eslint/prettier).
@@ -248,10 +324,9 @@ Malicious HTML neutralized by construction (no markup survives as markup; hidden
 
 ## Planned database structure (Phase 6+ additions)
 
-- **AIGeneration** (Phase 6) — N:1 Email; model, prompt version, validated JSON output, token usage, status.
 - **Subscription** (Phase 11) — 1:1 User; Stripe plan and state.
 - **Notification** (Phase 9) — N:1 User; type, status, metadata (no content bodies).
-- Task gains `DRAFT` status + confidence in Phase 6/7. (Email parsed fields — `cleanBody` — were added in Phase 5.)
+- (AIGeneration and Task `DRAFT`/`confidence` were implemented in Phase 6; `REJECTED` arrives with the Phase 7 approval flow.)
 
 ## Planned API structure (remaining)
 
@@ -272,9 +347,9 @@ Stored today: user accounts (auth), inbox addresses (random tokens), email metad
 
 ## Testing strategy
 
-Current: 122 vitest tests — env validation (14), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), inbound webhook signature + integration (22), email parsing/normalization (29), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (signed webhook deliveries incl. parsed output verification against a live dev server).
+Current: 152 vitest tests — env validation (16), auth input schemas (13), HTTP-level auth integration (14), inbox addresses (6), task database/service/API/validation/pagination (24), inbound webhook signature + integration (22), email parsing/normalization (29), AI extraction (schema/prompt/engine/drafts/sweep + mocked webhook e2e, 28), health (1). Verification pipeline: `npm test` → `npm run lint` → `npm run typecheck` → `npm run build` → runtime smoke tests (live pipeline incl. graceful AI-unconfigured degradation).
 
-Planned: AI mock tests (Phase 6), approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-email verification (Phase 12).
+Planned: approval state machine (Phase 7), Stripe mocks (Phase 11), end-to-end real-model verification (Phase 12).
 
 ## Known risks
 

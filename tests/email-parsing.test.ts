@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/webhooks/inbound-email/route";
 import { prisma } from "@/lib/db";
 import { CLEAN_BODY_MAX_CHARS, normalizeEmailBody } from "@/lib/email/parse";
@@ -14,6 +14,12 @@ import { htmlToText, looksLikeHtml } from "@/lib/email/sanitize";
 import { stripQuotedText } from "@/lib/email/quotes";
 import { buildWebhookSignature } from "@/lib/email/verify";
 import { ensureInboxAddress } from "@/lib/inbox-address";
+
+// This file tests parsing only; AI extraction is mocked out so the e2e
+// webhook test keeps its PARSED-state assertions.
+vi.mock("@/lib/tasks/draft", () => ({
+  generateDraftsForEmail: vi.fn(async () => ({ status: "skipped" as const })),
+}));
 
 const SECRET = "test-inbound-webhook-secret-32-chars!!";
 const BASE = "http://localhost:3000";

@@ -1,6 +1,6 @@
 # MailTask AI — Implementation Plan
 
-> Status: IN PROGRESS — Phases 1–5 COMPLETED (2026-08-22). Phases 6–12 NOT_STARTED.
+> Status: IN PROGRESS — Phases 1–6 COMPLETED (2026-08-22). Phases 7–12 NOT_STARTED.
 
 ## Overview
 
@@ -142,7 +142,7 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
   - Tests: 29 new (HTML→text incl. scripts/styles/comments/event-handlers/iframes/entities incl. entity-encoded script; quote/signature matrix incl. no-false-positives and never-empty fallback; full pipeline incl. CRLF, HTML-with-entity-quotes, length caps, signature-only bodies; DB processing incl. raw cleared, excerpt cap, idempotency, pending sweep; intake raw truncation; end-to-end webhook → parsed row). Phase 4 webhook tests updated for inline parsing. 122 total, all passing.
 
 ### Phase 6 — AI Task Extraction
-- **Status:** NOT_STARTED
+- **Status:** COMPLETED (2026-08-22)
 - **Objective:** Extract actionable tasks as strict validated JSON.
 - **Features:** Prompt with strict JSON schema (title, description, dueDate|null, priority, confidence, references); JSON schema validation (zod); retry with repair on invalid JSON; timeout + provider-unavailable handling; split independent actions into separate tasks; never invent deadlines; "no actionable task" outcome; low-confidence flagging; prompt-injection defense (treat email body as untrusted data, instruction to ignore embedded commands, system/user message separation); record AIGeneration audit row; create Task records with status `DRAFT`.
 - **Files:** `lib/ai/prompt.ts`, `lib/ai/extract.ts`, `lib/ai/schema.ts`, `lib/tasks/draft.ts`.
@@ -150,6 +150,16 @@ MailTask AI is a SaaS application that converts forwarded emails into actionable
 - **Tests:** mock AI provider: valid JSON, invalid JSON (repair path), zero tasks, multiple tasks, injection attempt, provider timeout.
 - **Security:** API key server-side only; email content wrapped as data not instructions; output schema-validated before use.
 - **Completion criteria:** a forwarded email produces 0..N validated draft tasks with audit trail; failures leave Email in `AI_FAILED` (retryable) state, never crash.
+- **As implemented:**
+  - **Provider integration:** OpenAI-compatible chat-completions via plain `fetch` (no SDK): `OPENAI_BASE_URL` (default `https://api.openai.com/v1`), `OPENAI_MODEL` (default `gpt-4o-mini`), `OPENAI_API_KEY` server-side only — now **required in production** (env fail-fast). The chat function is injectable, so every test path runs against mocks (zero network).
+  - **Schema (`lib/ai/schema.ts`):** strict zod — title 1–200, description ≤5000|null, dueDate strict ISO|null, priority enum, confidence int 0–100, references ≤10×500; tasks ≤10; unknown fields stripped (e.g. a model-emitted `userId` can never pass through). Malformed output never reaches the database.
+  - **Prompt (`lib/ai/prompt.ts`, versioned `PROMPT_VERSION=1`):** all instructions live in the system message; the user message carries ONLY data with the body wrapped in `<<<EMAIL … EMAIL>>>` delimiters and an explicit UNTRUSTED-DATA clause ordering the model to ignore embedded instructions. `CURRENT_DATE` is provided so relative deadlines resolve without invention; rules demand null dueDate when ambiguous, task splitting, [] for nothing actionable, and identifier preservation in `references`.
+  - **Extraction engine (`lib/ai/extract.ts`):** per-attempt 15s timeout (`AbortSignal.timeout`), one **repair retry** (assistant+correction conversation) on invalid JSON/schema, code-fence/prose stripping (`extractJsonObject`), classified failures (`timeout` / `provider_error` / `invalid_output` / `unconfigured`), never throws.
+  - **Draft pipeline (`lib/tasks/draft.ts`):** `generateDraftsForEmail(id)` — atomic claim (`updateMany` PARSED/AI_FAILED→PROCESSING) guarantees exactly-once drafting under redelivery/concurrency; success → `PROCESSED` + DRAFT tasks (+ references appended to description, confidence stored); zero tasks → `NO_TASKS`; failure → `AI_FAILED` (retryable) — all with an `AIGeneration` audit row (model, prompt version, status, reason, tasksFound, char counts, bounded rawOutput, attempts, duration). `extractPendingEmails()` sweeps PARSED/AI_FAILED for cron/manual retry.
+  - **Webhook wiring:** after inline parsing, the webhook runs extraction inline; extraction failures still return 200 (delivery valid; sweep retries). Verified live: without an AI key the pipeline delivers → parses (raw cleared) → `AI_FAILED` reason `unconfigured`, zero tasks, no crash.
+  - **Task model:** `DRAFT` added to statuses (manual task APIs and default listings exclude drafts — `USER_TASK_STATUSES`; drafts appear only via the pipeline until Phase 7 review); `confidence Int?` column.
+  - **Migration:** `20260822163418_phase6_ai_extraction` (AIGeneration table + Task.confidence + Email relation, additive).
+  - **Tests:** 30 new across 2 files — schema validation matrix; prompt-injection defense (body never in system message, delimited as data, injection payload preserved inside delimiters, CURRENT_DATE present); extraction engine (valid/fenced JSON, repair retry incl. schema-violation recovery, double-failure → invalid_output, timeout classification, provider errors, empty replies, zero tasks, unconfigured via fresh module import); draft service (drafts+audit, NO_TASKS, AI_FAILED+audit, skip-guards for claimed/finished/missing, AI_FAILED retry without duplication, low-confidence stays DRAFT, drafts excluded from listings, sweep); webhook e2e with mocked extractor (drafts inline from parsed cleanBody, NO_TASKS, delivery acknowledged on extraction failure). 152 total, all passing.
 
 ### Phase 7 — Task Review and Approval
 - **Status:** NOT_STARTED

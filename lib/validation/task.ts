@@ -1,9 +1,11 @@
 import { z } from "zod";
-import { TASK_PRIORITIES, TASK_STATUSES } from "@/lib/tasks/types";
+import { TASK_PRIORITIES, USER_TASK_STATUSES } from "@/lib/tasks/types";
 
 /**
- * Server-side task input validation. Lengths bound every text field so no
- * arbitrarily large payload reaches the database.
+ * Server-side task input validation for MANUAL task operations. Lengths
+ * bound every text field so no arbitrarily large payload reaches the
+ * database. `DRAFT` is not accepted here — drafts are created exclusively
+ * by the AI pipeline (lib/tasks/draft.ts).
  */
 
 export const TASK_TITLE_MAX = 200;
@@ -25,7 +27,7 @@ export const taskDescriptionSchema = z
     `Description must be at most ${TASK_DESCRIPTION_MAX} characters.`,
   );
 
-export const taskStatusSchema = z.enum(TASK_STATUSES);
+export const taskStatusSchema = z.enum(USER_TASK_STATUSES);
 export const taskPrioritySchema = z.enum(TASK_PRIORITIES);
 
 /** Strict ISO 8601 datetime (UTC "Z" or explicit offset). */

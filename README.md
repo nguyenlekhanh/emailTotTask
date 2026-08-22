@@ -26,7 +26,7 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - **Testing:** Vitest · **Formatting:** Prettier · **Linting:** ESLint 9
 - **Deployment:** Vercel + managed PostgreSQL (Phase 12)
 
-## What Works Today (Phases 1–5)
+## What Works Today (Phases 1–6)
 
 **Authentication (Phase 2):** register/login/logout with email + password (8+ chars); sessions are opaque DB-backed tokens in httpOnly `SameSite=Lax` cookies (`Secure` + `__Secure-` prefix in production); `/dashboard` is protected; generic login errors (no account enumeration).
 
@@ -49,6 +49,13 @@ Forward email → inbound webhook (signature-verified) → parse & clean
 - Every delivered email is parsed inline, in the same webhook request: HTML → safe plain text (scripts/styles/comments/head removed with their content, structural tags → newlines/bullets, entities decoded after stripping so encoded markup becomes inert text), then quoted replies (`-----Original Message-----`, `On … wrote:`, `>`-lines) and signatures (`--`, "Sent from my iPhone") are stripped, whitespace normalized, and the result capped at 20,000 chars.
 - The sanitized text is stored in `Email.cleanBody` (with a 2,000-char `excerpt` for display) and the transient raw body is **cleared** — emails land as `PARSED`. A `processPendingEmails()` sweep handles interrupted runs; parse failures mark the email `FAILED` (retryable).
 - Output is plain text only and is always rendered as escaped text (never HTML) — malicious emails are neutralized by construction.
+
+**AI task extraction (Phase 6):**
+
+- After parsing, the email's clean body is sent to an OpenAI-compatible chat model (`OPENAI_BASE_URL`/`OPENAI_MODEL`, key server-side only) with a versioned prompt that frames the body as **untrusted data** inside delimiters, forbids invented deadlines, splits independent actions, and returns `[]` when nothing is actionable.
+- The model's reply must pass a **strict zod schema** (title/description/dueDate|null/priority/confidence/references, bounded lengths and counts, unknown fields stripped) — one **repair retry** handles invalid JSON; persistent failures, provider errors, and 15s timeouts leave the email `AI_FAILED` (retryable) without failing the delivery.
+- Valid extractions create **DRAFT tasks** (status `DRAFT`, confidence and preserved references stored) and an `AIGeneration` audit row (model, prompt version, attempts, bounded output). Nothing is ever auto-approved — drafts await review (Phase 7) and are hidden from normal task lists.
+- Duplicate deliveries and concurrent processing can never double-draft: an atomic status claim (`PARSED/AI_FAILED → PROCESSING`) guarantees exactly-once drafting.
 
 ## Task API
 
@@ -74,7 +81,7 @@ Single Next.js application (no microservices) with:
 
 ## Development Status
 
-**Phases 1–5 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 6–12 have not started.
+**Phases 1–6 of 12 are COMPLETE and verified** — tests, lint, typecheck, and production build all pass. Phases 7–12 have not started.
 
 | Phase | Name | Status |
 |---|---|---|
@@ -83,7 +90,7 @@ Single Next.js application (no microservices) with:
 | 3 | Database and Core Task System | **COMPLETED** |
 | 4 | Inbound Email Infrastructure | **COMPLETED** |
 | 5 | Email Parsing and Normalization | **COMPLETED** |
-| 6 | AI Task Extraction | NOT_STARTED |
+| 6 | AI Task Extraction | **COMPLETED** |
 | 7 | Task Review and Approval | NOT_STARTED |
 | 8 | Dashboard and Task Management | NOT_STARTED |
 | 9 | Notifications | NOT_STARTED |
@@ -109,6 +116,8 @@ No environment variables are required for development. See `.env.example`:
 | `AUTH_SECRET` | development-only value | 32+ random chars; required in production |
 | `INBOUND_EMAIL_DOMAIN` | `in.localhost` | Domain of user inbox addresses; real domain required in production |
 | `INBOUND_EMAIL_WEBHOOK_SECRET` | unset (webhook returns 503) | 32+ chars; signs the inbound webhook; required in production |
+| `OPENAI_API_KEY` | unset (extraction → `AI_FAILED` unconfigured) | AI task extraction; required in production |
+| `OPENAI_BASE_URL` / `OPENAI_MODEL` | `https://api.openai.com/v1` / `gpt-4o-mini` | Any OpenAI-compatible provider |
 
 Database commands: `npm run db:push` (sync schema), `npx prisma migrate deploy` (apply migrations — use this in production).
 
@@ -118,7 +127,7 @@ Useful scripts:
 |---|---|
 | `npm run dev` | Development server |
 | `npm run build` / `npm start` | Production build / serve |
-| `npm test` | Run the vitest suite (122 tests) |
+| `npm test` | Run the vitest suite (152 tests) |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | Route typegen + TypeScript check |
 | `npm run db:push` | Apply the Prisma schema to the database |

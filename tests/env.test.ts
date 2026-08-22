@@ -10,6 +10,8 @@ describe("parseEnv", () => {
     expect(env.APP_URL).toBe("http://localhost:3000");
     expect(env.DATABASE_URL).toBe(DEV_DATABASE_URL);
     expect(env.INBOUND_EMAIL_DOMAIN).toBe("in.localhost");
+    expect(env.OPENAI_BASE_URL).toBe("https://api.openai.com/v1");
+    expect(env.OPENAI_MODEL).toBe("gpt-4o-mini");
     expect(env.AUTH_SECRET).toBeTruthy();
     expect(env.AUTH_SECRET?.length).toBeGreaterThanOrEqual(32);
   });
@@ -22,6 +24,7 @@ describe("parseEnv", () => {
       AUTH_SECRET: "a".repeat(32),
       INBOUND_EMAIL_DOMAIN: "in.example.com",
       INBOUND_EMAIL_WEBHOOK_SECRET: "b".repeat(32),
+      OPENAI_API_KEY: "sk-test",
     });
 
     expect(env.NODE_ENV).toBe("production");
@@ -102,6 +105,18 @@ describe("parseEnv", () => {
       ).toThrow(/INBOUND_EMAIL_WEBHOOK_SECRET/);
     });
 
+    it("rejects production boot without the AI API key", () => {
+      expect(() =>
+        parseEnv({
+          NODE_ENV: "production",
+          AUTH_SECRET: "a".repeat(32),
+          DATABASE_URL: "postgresql://user:pass@db:5432/mailtask",
+          INBOUND_EMAIL_DOMAIN: "in.example.com",
+          INBOUND_EMAIL_WEBHOOK_SECRET: "b".repeat(32),
+        }),
+      ).toThrow(/OPENAI_API_KEY/);
+    });
+
     it("accepts production boot with real configuration", () => {
       const env = parseEnv({
         NODE_ENV: "production",
@@ -110,6 +125,7 @@ describe("parseEnv", () => {
         AUTH_SECRET: "a".repeat(32),
         INBOUND_EMAIL_DOMAIN: "in.example.com",
         INBOUND_EMAIL_WEBHOOK_SECRET: "b".repeat(32),
+        OPENAI_API_KEY: "sk-test",
       });
 
       expect(env.NODE_ENV).toBe("production");

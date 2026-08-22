@@ -126,6 +126,7 @@ model Email {
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
   tasks          Task[]
+  aiGenerations  AIGeneration[]
 
   @@unique([inboxAddressId, messageId])
   @@index([userId, receivedAt])
@@ -133,6 +134,7 @@ model Email {
 
 // Core task. Belongs to exactly one user; may optionally link to the Email
 // it originated from. Deleting the source Email nulls the link (task kept).
+// `confidence` is set only for AI-drafted tasks (0-100).
 model Task {
   id          String    @id @default(cuid())
   userId      String
@@ -143,10 +145,34 @@ model Task {
   description String?
   status      String    @default("TODO")
   priority    String    @default("MEDIUM")
+  confidence  Int?
   dueDate     DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
   @@index([userId, status])
   @@index([userId, createdAt])
+}
+
+// Audit trail for AI extraction runs (Phase 6). One row per generation
+// attempt-set; `rawOutput` stores the bounded model output for debugging —
+// email input content is never stored here.
+model AIGeneration {
+  id            String   @id @default(cuid())
+  emailId       String
+  email         Email    @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  model         String
+  promptVersion Int      @default(1)
+  status        String   // SUCCEEDED | FAILED
+  reason        String?  // machine-readable failure reason
+  tasksFound    Int?
+  inputChars    Int?
+  outputChars   Int?
+  rawOutput     String?
+  errorMessage  String?
+  attempts      Int      @default(1)
+  durationMs    Int?
+  createdAt     DateTime @default(now())
+
+  @@index([emailId])
 }

@@ -9,6 +9,7 @@ import {
   processEmail,
   receiveInboundEmail,
 } from "@/lib/email/service";
+import { generateDraftsForEmail } from "@/lib/tasks/draft";
 import { verifyWebhookSignature } from "@/lib/email/verify";
 import { getEnv } from "@/lib/env";
 import { inboundEmailSchema } from "@/lib/validation/email";
@@ -80,10 +81,18 @@ export async function POST(request: Request) {
       // consumed and cleared within the same request. A parsing failure
       // marks the email FAILED (retryable) — the delivery itself was valid.
       const processing = await processEmail(result.emailId);
+      // Phase 6: extract draft tasks (AI) right after a successful parse.
+      // Extraction failures mark the email AI_FAILED (retryable via the
+      // sweep) — the delivery itself remains valid and acknowledged.
+      let extraction: string | undefined;
+      if (processing.status === "PARSED") {
+        extraction = (await generateDraftsForEmail(result.emailId)).status;
+      }
       console.info("[inbound] email received", {
         emailId: result.emailId,
         bytes: rawBody.length,
         parsed: processing.status,
+        extracted: extraction,
       });
     } else {
       console.info("[inbound] duplicate delivery ignored", {

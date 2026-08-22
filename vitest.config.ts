@@ -10,6 +10,8 @@ export default defineConfig({
       DATABASE_URL: "file:./test.db",
       // Shared secret for inbound webhook signature tests (min 32 chars).
       INBOUND_EMAIL_WEBHOOK_SECRET: "test-inbound-webhook-secret-32-chars!!",
+      // Fake AI key so the extraction gate passes; all chat calls are mocked.
+      OPENAI_API_KEY: "test-openai-key",
     },
     globalSetup: ["tests/global-setup.ts"],
   },

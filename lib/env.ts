@@ -29,10 +29,11 @@ const envSchema = z
     // Authentication (Phase 2)
     AUTH_SECRET: z.string().min(32).default(DEV_AUTH_SECRET),
 
-    // AI task extraction (Phase 6)
+    // AI task extraction (Phase 6) — key optional in dev (extraction
+    // self-reports unconfigured); required in production.
     OPENAI_API_KEY: z.string().min(1).optional(),
-    OPENAI_BASE_URL: z.url().optional(),
-    OPENAI_MODEL: z.string().min(1).optional(),
+    OPENAI_BASE_URL: z.url().default("https://api.openai.com/v1"),
+    OPENAI_MODEL: z.string().min(1).default("gpt-4o-mini"),
 
     // Inbound email webhook (Phase 4)
     INBOUND_EMAIL_WEBHOOK_SECRET: z.string().min(32).optional(),
@@ -85,6 +86,14 @@ const envSchema = z
         path: ["INBOUND_EMAIL_WEBHOOK_SECRET"],
         message:
           "INBOUND_EMAIL_WEBHOOK_SECRET must be set (32+ chars) in production — the inbound webhook rejects all traffic without it.",
+      });
+    }
+    if (!env.OPENAI_API_KEY) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["OPENAI_API_KEY"],
+        message:
+          "OPENAI_API_KEY must be set in production — AI task extraction is a core feature.",
       });
     }
   });

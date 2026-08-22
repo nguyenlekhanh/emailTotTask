@@ -1,5 +1,69 @@
 # MailTask AI — Progress Log
 
+## Phase 6 Implementation Entry (2026-08-22)
+
+- **Current phase:** Phase 6 — AI Task Extraction
+- **Phase status:** COMPLETED
+- **Project state:** Full email→tasks pipeline live: signed delivery → inline parsing → AI extraction (strict validated JSON) → DRAFT tasks + AIGeneration audit. **Phase 7 has NOT started** — drafts cannot be approved/rejected/edited yet (they are hidden from normal listings and manual task APIs).
+
+### Completed features
+
+- `lib/ai/schema.ts` — strict zod schema for model output (title/description/dueDate|null/priority/confidence/references; ≤10 tasks; unknown fields stripped). Malformed output never reaches the database.
+- `lib/ai/prompt.ts` (`PROMPT_VERSION=1`) — system/user separation; email body wrapped in `<<<EMAIL … EMAIL>>>` delimiters as explicit UNTRUSTED DATA with rules to ignore embedded instructions; `CURRENT_DATE` for relative-deadline resolution; never invent dates; task splitting; `[]` for nothing actionable; identifier preservation.
+- `lib/ai/extract.ts` — OpenAI-compatible chat completions via plain fetch (no SDK); injectable chat function; 15s per-attempt timeout; **one repair retry** on invalid JSON/schema (assistant+correction messages); code-fence/prose stripping; classified failures (timeout/provider_error/invalid_output/unconfigured); never throws.
+- `lib/tasks/draft.ts` — `generateDraftsForEmail`: atomic claim (PARSED/AI_FAILED→PROCESSING via updateMany) guarantees exactly-once drafting under redelivery/concurrency; outcomes: `PROCESSED`+DRAFT tasks / `NO_TASKS` / `AI_FAILED` (retryable), each with an `AIGeneration` audit row (model, prompt version, status, reason, tasksFound, char counts, bounded rawOutput, attempts, durationMs). `extractPendingEmails` sweep for cron/manual retry.
+- Webhook runs extraction inline after parsing; extraction failure still returns 200 (delivery valid; sweep is the retry path).
+- Task gains `DRAFT` status + `confidence Int?`; manual task APIs and default listings exclude drafts (`USER_TASK_STATUSES`).
+- Env: `OPENAI_API_KEY` required in production (boot fail-fast); `OPENAI_BASE_URL`/`OPENAI_MODEL` defaults (`https://api.openai.com/v1` / `gpt-4o-mini`).
+
+### Incomplete features / deferrals
+
+- Review/approve/reject/edit UI + REJECTED status → Phase 7. Cron wiring for `extractPendingEmails` → Phase 9. Retry backoff for AI_FAILED → with the Phase 9 cron. Real-model end-to-end validation → Phase 12 deployment.
+
+### Files created
+
+- `lib/ai/schema.ts`, `lib/ai/prompt.ts`, `lib/ai/extract.ts`, `lib/tasks/draft.ts`
+- `tests/ai-extraction.test.ts`, `tests/webhook-ai.test.ts`
+- `prisma/migrations/20260822163418_phase6_ai_extraction/migration.sql`
+
+### Files modified
+
+- `prisma/schema.prisma` (AIGeneration, Task.confidence, Email relation), `lib/tasks/types.ts` (DRAFT, USER_TASK_STATUSES, NO_TASKS/AI_FAILED email statuses, LOW_CONFIDENCE_THRESHOLD), `lib/tasks/service.ts` (confidence in payload; drafts excluded from default listing), `lib/validation/task.ts` (manual status enum excludes DRAFT), `app/api/webhooks/inbound-email/route.ts` (inline extraction), `lib/env.ts` (AI config + production enforcement), `vitest.config.ts` (fake AI key for tests), `tests/env.test.ts`, `tests/inbound-email.test.ts` + `tests/email-parsing.test.ts` (draft module mocked to keep parse-scope assertions), `.env.example`, 4 docs.
+
+### Database changes
+
+- New `AIGeneration` model (emailId FK cascade, model, promptVersion, status, reason, tasksFound, inputChars, outputChars, rawOutput ≤20k, errorMessage ≤500, attempts, durationMs; index on emailId). `Task.confidence Int?`. Migration `20260822163418_phase6_ai_extraction` (additive, no data loss).
+
+### API changes
+
+- None (no new endpoints). Webhook behavior extended: actionable emails land `PROCESSED` with DRAFT tasks + audit row; nothing-actionable → `NO_TASKS`; extraction failure → `AI_FAILED` — all still returning 200 to the provider.
+
+### Tests performed and results
+
+| Check | Command | Result |
+|---|---|---|
+| Full test suite | `npm test` | **PASS — 10 files, 152/152 tests** (30 new; 122 regression) |
+| Lint | `npm run lint` | **PASS — 0 errors, 0 warnings** |
+| Type checking | `npm run typecheck` | **PASS** (includes `next typegen`) |
+| Production build | `npm run build` | **PASS** |
+| Migration | `prisma migrate dev` | **PASS** — additive `phase6_ai_extraction` |
+| Runtime smoke (live dev server, no AI key) | curl + DB check | **PASS** — delivery 200 → parsed (raw cleared, cleanBody set) → `AI_FAILED` with `FAILED` audit row (reason `unconfigured`, attempts 0), 0 tasks, no crash |
+
+### Security/prompt-injection verification
+
+- **Strict validation:** every model output passes the zod schema before use; unknown fields stripped (a model-emitted `userId` cannot pass); bounds on all strings/arrays/counts; malformed JSON/schema → repair retry → `invalid_output` → `AI_FAILED` (never a crash, never partial data).
+- **Prompt injection (tested):** instructions exist only in the system message; the email body appears only in the user message inside `<<<EMAIL/EMAIL>>>` delimiters; the system prompt orders ignoring embedded instructions; an injection payload is asserted present only as delimited data; `CURRENT_DATE` prevents date invention under instruction pressure.
+- **Authorization preserved:** drafts inherit `email.userId` server-side; no client input participates in extraction; manual task APIs reject DRAFT status; drafts excluded from default listings (IDOR surface unchanged — task authz regression suite still green).
+- **Secrets:** `OPENAI_API_KEY` server-side only, required at production boot; never logged; audit rows contain char counts and model output — never the email input body.
+
+### Known issues
+
+- Inline extraction adds AI latency (≤15s×2) to the webhook request; providers that time out will redeliver — dedup + atomic claim make this safe (verified). Sweep retry has no backoff yet (Phase 9 cron). `temperature: 0` without `response_format` for maximum provider compatibility (repair path covers format drift). Carried over: provider bridge (Phase 12), Prisma CLI advisories (dev-only), Node engine warnings, SQLite enum note.
+
+### Next phase
+
+- **Phase 7 — Task Review and Approval** (status NOT_STARTED). Do not begin without explicit instruction.
+
 ## Phase 5 Implementation Entry (2026-08-22)
 
 - **Current phase:** Phase 5 — Email Parsing and Normalization
@@ -223,7 +287,7 @@ Runtime smoke (exact): unconfigured server → 503 `WEBHOOK_NOT_CONFIGURED`; sig
 | 3 | Database and Core Task System | COMPLETED |
 | 4 | Inbound Email Infrastructure | COMPLETED |
 | 5 | Email Parsing and Normalization | COMPLETED |
-| 6 | AI Task Extraction | NOT_STARTED |
+| 6 | AI Task Extraction | COMPLETED |
 | 7 | Task Review and Approval | NOT_STARTED |
 | 8 | Dashboard and Task Management | NOT_STARTED |
 | 9 | Notifications | NOT_STARTED |

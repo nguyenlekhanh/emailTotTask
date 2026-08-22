@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/webhooks/inbound-email/route";
 import { prisma } from "@/lib/db";
 import { CLEAN_BODY_MAX_CHARS } from "@/lib/email/parse";
@@ -8,6 +8,13 @@ import {
   RAW_BODY_MAX_CHARS,
   receiveInboundEmail,
 } from "@/lib/email/service";
+
+// This file tests intake + parsing; AI extraction is mocked out so emails
+// remain in the PARSED state (extraction behavior is covered by
+// tests/ai-extraction.test.ts and tests/webhook-ai.test.ts).
+vi.mock("@/lib/tasks/draft", () => ({
+  generateDraftsForEmail: vi.fn(async () => ({ status: "skipped" as const })),
+}));
 import {
   buildWebhookSignature,
   verifyWebhookSignature,

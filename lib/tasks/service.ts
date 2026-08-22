@@ -19,6 +19,7 @@ export type TaskPayload = {
   description: string | null;
   status: string;
   priority: string;
+  confidence: number | null;
   dueDate: string | null;
   emailId: string | null;
   createdAt: string;
@@ -40,6 +41,7 @@ export function toTaskPayload(task: Task): TaskPayload {
     description: task.description,
     status: task.status,
     priority: task.priority,
+    confidence: task.confidence,
     dueDate: task.dueDate?.toISOString() ?? null,
     emailId: task.emailId,
     createdAt: task.createdAt.toISOString(),
@@ -79,9 +81,11 @@ export async function createTask(
 }
 
 export async function listTasks(userId: string, query: ListTasksInput) {
+  // DRAFT tasks (AI-generated, awaiting review) are excluded from normal
+  // listings unless explicitly requested — the review UI queries them.
   const where = {
     userId,
-    ...(query.status ? { status: query.status } : {}),
+    status: query.status ?? { not: "DRAFT" },
   };
 
   // Deterministic ordering: newest first, id as a stable tiebreaker.
